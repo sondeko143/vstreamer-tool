@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from vspeech.stream_vc.capture import CaptureItem
     from vspeech.stream_vc.envelope import StreamingEnvelope
     from vspeech.stream_vc.gate import StreamingVadGate
+    from vspeech.stream_vc.leveler import StreamingLeveler
 
 # ORT log threshold: 0=VERBOSE / 1=INFO / 2=WARNING / 3=ERROR / 4=FATAL.
 # The default of SessionOptions().log_severity_level is -1 = inherit the Env level
@@ -91,6 +92,21 @@ def make_stream_envelope(sv_config: StreamVcConfig) -> StreamingEnvelope | None:
     )
 
 
+def make_stream_leveler(sv_config: StreamVcConfig) -> StreamingLeveler | None:
+    """Build a StreamingLeveler when leveler is on (None when off). Pure."""
+    if not sv_config.leveler:
+        return None
+    from vspeech.stream_vc.leveler import StreamingLeveler
+
+    return StreamingLeveler(
+        strength=sv_config.leveler_strength,
+        min_gain=sv_config.leveler_min_gain,
+        max_gain=sv_config.leveler_max_gain,
+        ema_ms=sv_config.leveler_ema_ms,
+        release_ms=sv_config.leveler_release_ms,
+    )
+
+
 def reference_may_follow(gains: NDArray[np.float64] | None) -> bool:
     """Whether this block may move the envelope's reference level. Pure.
 
@@ -115,9 +131,14 @@ async def gate_window_gains(
     vad_session: Any,
     block: NDArray[np.float32],
     error_throttle: LogThrottle,
-) -> NDArray[np.float64]:
+) -> tuple[NDArray[np.float64], bool]:
     """Return the 32ms per-window gains from the VAD decision on the **input** block
-    (ADR-0059).
+    (ADR-0059), and whether they are a real decision.
+
+    The flag is False when the VAD failed and the gains are the fail-open mask: the gate
+    multiplies by them either way (so its mask history stays aligned), but the leveler
+    must not take them as a speech verdict (ADR-0095) -- leveling a block nobody judged
+    is the ungated AGC ADR-0092 rejected.
 
     The decision is made on the input side (the bare mic level, before input_boost, i.e.
     at the actual S/N) and applied on the output side. Inference itself is never skipped:
@@ -147,7 +168,7 @@ async def gate_window_gains(
 
     try:
         probs = await to_thread(speech_probs, vad_session, block, gate.vad_carry)
-        return gate.window_gains(probs)
+        return gate.window_gains(probs), True
     except Exception as e:
         telemetry.record("stream_vc_vad_error", 1.0)
         if (n := error_throttle.hit()) is not None:
@@ -165,7 +186,7 @@ async def gate_window_gains(
         from vspeech.lib.vad import VAD_WINDOW_SAMPLES
 
         n_windows = max(1, ceil(int(block.shape[0]) / VAD_WINDOW_SAMPLES))
-        return np.ones(n_windows, dtype=np.float64)
+        return np.ones(n_windows, dtype=np.float64), False
 
 
 def build_stream_vc_runtime(sv_config: StreamVcConfig) -> dict[str, Any]:
@@ -338,6 +359,7 @@ async def vc_loop(
             min_gain=sv_config.vad_min_gain,
         )
     envelope = make_stream_envelope(sv_config)
+    leveler = make_stream_leveler(sv_config)
     seq = 0
     consecutive_errors = 0
     # Throttle warnings about transient process_block drops by time (ADR-0062). This is a
@@ -365,6 +387,8 @@ async def vc_loop(
                     gate.reset()
                 if envelope is not None:
                     envelope.reset()
+                if leveler is not None:
+                    leveler.reset()
                 telemetry.record("stream_vc_capture_reopen_reset", 1.0)
                 continue
             # The global stop gate (the same idiom as the utterance path's
@@ -384,6 +408,8 @@ async def vc_loop(
                     gate.reset()
                 if envelope is not None:
                     envelope.reset()
+                if leveler is not None:
+                    leveler.reset()
                 continue
             # The gate/envelope decisions are made on the raw block, **before**
             # input_boost (deciding and shaping at the actual mic level rather than the
@@ -391,8 +417,9 @@ async def vc_loop(
             # the boost==1.0 identity fast path).
             raw_block = block
             gains = None
+            decided = False
             if gate is not None:
-                gains = await gate_window_gains(
+                gains, decided = await gate_window_gains(
                     gate, vad_session, raw_block, vad_error_throttle
                 )
             block = apply_input_boost(raw_block, sv_config.rvc.input_boost)
@@ -463,11 +490,27 @@ async def vc_loop(
             # episodes itself, so alternating fail/success does not warn on every drop.
             consecutive_errors = 0
             telemetry.record("stream_vc", perf_counter() - t0)
-            # Input envelope following (ADR-0057) first, then the VAD gate (the same order
-            # as the batch apply_input_envelope). The envelope is cheap numpy work, so it
-            # runs inline (no to_thread needed). Both take the same emit delay: they
-            # overlay the same emit in time alignment, so neither may skip the correction
-            # (ADR-0065).
+            # The gate's per-sample mask for this emit, built once and used twice: as the
+            # leveler's speech verdict and as what the gate multiplies by (ADR-0095). It
+            # is overlaid with the emit delay corrected (ADR-0059). The delay is derived
+            # from the nominal read position and is constant across ticks (SOLA's lag is
+            # excluded -- including it would re-anchor the mask's time axis every tick
+            # and make the gain jump at the seam).
+            mask = None
+            if gate is not None and gains is not None:
+                mask = gate.sample_gains(
+                    gains, sv.emit_delay_samples, int(out_i16.shape[0]), sample_rate
+                )
+            # Order: leveler -> input envelope -> VAD gate (ADR-0095). The leveler evens
+            # out the model's own unevenness first, the envelope (ADR-0057) then lays the
+            # input's shape on top, and the gate cuts silence last. All three are cheap
+            # numpy work, so they run inline (no to_thread needed). The envelope takes
+            # the emit delay too: it overlays the same emit in time alignment as the
+            # mask, so it may not skip the correction (ADR-0065).
+            if leveler is not None:
+                # A fail-open mask is not a verdict: the leveler gets None and passes the
+                # block through.
+                out_i16 = leveler.apply(out_i16, mask if decided else None, sample_rate)
             if envelope is not None:
                 out_i16 = envelope.apply(
                     out_i16,
@@ -475,12 +518,8 @@ async def vc_loop(
                     sv.emit_delay_samples,
                     reference_may_follow(gains),
                 )
-            if gate is not None and gains is not None:
-                # The mask is overlaid with the emit delay corrected (ADR-0059). The delay
-                # is derived from the nominal read position and is constant across ticks
-                # (SOLA's lag is excluded -- including it would re-anchor the mask's time
-                # axis every tick and make the gain jump at the seam).
-                out_i16 = gate.apply(out_i16, gains, sv.emit_delay_samples, sample_rate)
+            if gate is not None and gains is not None and mask is not None:
+                out_i16 = gate.apply_mask(out_i16, mask)
                 if float(gains.min()) < 1.0:
                     telemetry.record("stream_vc_vad_gated", 1.0)
             packet = make_stream_packet(

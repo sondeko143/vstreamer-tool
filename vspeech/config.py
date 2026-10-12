@@ -472,6 +472,17 @@ class StreamVcConfig(BaseModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def _check_leveler(self):
+        # min_gain <= 1 <= max_gain is already enforced by the field bounds, so unlike
+        # the envelope there is no ordering to check here.
+        # Without a speech verdict the leveler is the ungated AGC ADR-0092 rejected.
+        if self.leveler and not self.vad_gate:
+            raise ValueError(
+                "leveler = true には vad_gate = true が必要です (ADR-0095)"
+            )
+        return self
+
     block_ms: float = Field(
         default=160.0,
         gt=0,
@@ -592,6 +603,45 @@ class StreamVcConfig(BaseModel):
         "shape が 1 から外れっぱなしになる。実測 (発話デューティ 13% / 76% の 2 本) "
         "で 1000ms が knee: リフト -0.3 の張り付きが 2000ms の 15.8% に対し 12.3%、"
         "連続発話側は不変。500ms 以下は参照がピーク追従になって再び悪化 (ADR-0093)",
+    )
+    # Output leveler (opt-in, ADR-0095). Evens out the RVC output's own level within
+    # speech, measured on the output itself; the input envelope above cannot see a
+    # variation that is not in the input. Only frames the VAD gate opened are measured or
+    # moved, which is why it requires vad_gate. Applied before the envelope and the gate.
+    leveler: bool = Field(
+        default=False,
+        description="RVC 出力自身のフレーム音量を発話の中で均す。発話の判定は VAD ゲート"
+        "から借りるので vad_gate = true が必要。off だと RVC 生出力のまま",
+    )
+    leveler_strength: float = Field(
+        default=1.0,
+        ge=0.0,
+        le=1.0,
+        description="参照からの偏差 (dB) をどれだけ詰めるか。1.0 = 完全に均す、0 = 無効",
+    )
+    leveler_min_gain: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description="ゲイン下限 = 大きいフレームをどこまで下げるか (0.5 = -6dB)",
+    )
+    leveler_max_gain: float = Field(
+        default=2.0,
+        ge=1.0,
+        description="ゲイン上限 = 小さいフレームをどこまで持ち上げるか (2.0 = +6dB)。"
+        "ノイズ増幅のガードでもある。フレームのピークが int16 に収まる範囲で頭打ち",
+    )
+    leveler_ema_ms: float = Field(
+        default=1000.0,
+        gt=0,
+        description="参照レベル (発話フレーム RMS の rolling EMA) の時定数 ms。短いと"
+        "フレーズ内の抑揚まで消え、長いとフレーズ頭で参照が遅れる",
+    )
+    leveler_release_ms: float = Field(
+        default=200.0,
+        ge=0,
+        description="持ち上げ方向の立ち上がり時定数 ms (下げは即時)。語尾の減衰や語間の"
+        "谷を一瞬で持ち上げるポンピングを抑える。0 で即時",
     )
     input_host_api_name: str | None = Field(default=None)
     input_device_name: str | None = Field(default=None)

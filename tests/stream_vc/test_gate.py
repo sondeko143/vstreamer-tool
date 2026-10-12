@@ -239,6 +239,36 @@ def test_apply_handles_empty_block():
     assert out.shape[0] == 0
 
 
+def test_sample_gains_and_apply_mask_compose_to_apply_bit_for_bit():
+    """The runner builds the mask once (`sample_gains`) and hands it to both the leveler
+    and the gate (ADR-0095); the two-step form must be what `apply` always was."""
+    seq = [
+        (np.array([0.0, 0.0, 1.0, 1.0, 1.0]), 300),
+        (np.ones(5), 300),
+        (np.array([1.0, 1.0, 0.0, 0.0, 0.0]), 300),
+        (np.zeros(5), 300),
+    ]
+    a, b = _gate(), _gate()
+    rng = np.random.default_rng(0)
+    for gains, delay in seq:
+        out = rng.integers(-20000, 20000, 5 * _STEP).astype(np.int16)
+        want = a.apply(out, gains, delay, _RATE)
+        mask = b.sample_gains(gains, delay, out.shape[0], _RATE)
+        assert mask.shape == out.shape
+        assert np.array_equal(b.apply_mask(out, mask), want)
+
+
+def test_sample_gains_is_all_ones_once_the_gate_is_fully_open():
+    g = _gate()
+    n = 5 * _STEP
+    g.sample_gains(np.ones(5), 0, n, _RATE)  # the first block opens from closed
+    mask = g.sample_gains(np.ones(5), 0, n, _RATE)
+    assert mask.shape == (n,)
+    assert float(mask.min()) == 1.0
+    out = np.array([100, -200, 300], dtype=np.int16)
+    assert g.apply_mask(out, np.ones(3)) is out  # identity stays bit-identical
+
+
 def test_reset_closes_the_gate_and_drops_the_previous_mask():
     """reset() returns to the closed state and drops the previous block's mask.
 
@@ -431,16 +461,17 @@ async def _run_vc_loop(
     )
 
     applied: list[tuple[list[float], int, int]] = []
-    real_apply = StreamingVadGate.apply
+    real_sample_gains = StreamingVadGate.sample_gains
 
-    def spy_apply(self, out_i16, gains, delay_samples, sample_rate):
+    def spy_sample_gains(self, gains, delay_samples, n, sample_rate):
         # Record **the delay and the output rate** as well as gains. Without watching
         # them, the tests stay green even if the runner starts passing 0 instead of
-        # sv.emit_delay_samples, or starts passing 16kHz.
+        # sv.emit_delay_samples, or starts passing 16kHz. The runner builds the mask
+        # here and multiplies with apply_mask (ADR-0095), so this is the call to watch.
         applied.append(([float(x) for x in gains], delay_samples, sample_rate))
-        return real_apply(self, out_i16, gains, delay_samples, sample_rate)
+        return real_sample_gains(self, gains, delay_samples, n, sample_rate)
 
-    monkeypatch.setattr(StreamingVadGate, "apply", spy_apply)
+    monkeypatch.setattr(StreamingVadGate, "sample_gains", spy_sample_gains)
 
     in_queue: Queue = Queue()
     for _ in range(n_blocks):
@@ -678,9 +709,19 @@ async def test_pause_stops_consuming_and_resets_on_resume(monkeypatch):
         return real_reset(self)
 
     monkeypatch.setattr(StreamingVadGate, "reset", spy_reset)
+    from vspeech.stream_vc.leveler import StreamingLeveler
+
+    leveler_resets: list[int] = []
+    real_leveler_reset = StreamingLeveler.reset
+
+    def spy_leveler_reset(self):
+        leveler_resets.append(1)
+        return real_leveler_reset(self)
+
+    monkeypatch.setattr(StreamingLeveler, "reset", spy_leveler_reset)
 
     context = SharedContext(config=Config())  # running.set() by default
-    sv = StreamVcConfig(vad_gate=True)
+    sv = StreamVcConfig(vad_gate=True, leveler=True)
     in_queue: Queue = Queue()
     transport = _CollectTransport()
     ready = Event()
@@ -712,6 +753,7 @@ async def test_pause_stops_consuming_and_resets_on_resume(monkeypatch):
     assert fake.resets == 1  # exactly once on the resume transition
     # the VAD gate (hangover/mask/recurrent state) is reset exactly once too
     assert gate_resets == [1]
+    assert leveler_resets == [1]  # and the leveler's reference and handover
     assert len(transport.packets) == 2  # stale block0 dropped; only block1/block2
 
     task.cancel()
@@ -740,8 +782,11 @@ async def test_capture_reopen_sentinel_resets_context_and_gate(monkeypatch):
     from vspeech.stream_vc.capture import CaptureSignal
 
     fake = _FakeStreamingVc()
-    # Enable the gate (vad_session != None) so gate.reset is verified too.
-    sv = StreamVcConfig(vad_gate=True)
+    # Enable the gate (vad_session != None) so gate.reset is verified too, and the
+    # leveler so its reset is -- at strength 0, so the body-passes-through assertion
+    # below keeps checking the gate alone (_VC_OUT's 6-sample pattern does not tile the
+    # leveler's frames evenly, so a live leveler would move the body by a few LSB).
+    sv = StreamVcConfig(vad_gate=True, leveler=True, leveler_strength=0.0)
     monkeypatch.setattr(
         runner_mod,
         "build_stream_vc_runtime",
@@ -771,6 +816,16 @@ async def test_capture_reopen_sentinel_resets_context_and_gate(monkeypatch):
         return real_reset(self)
 
     monkeypatch.setattr(StreamingVadGate, "reset", spy_reset)
+    from vspeech.stream_vc.leveler import StreamingLeveler
+
+    leveler_resets: list[int] = []
+    real_leveler_reset = StreamingLeveler.reset
+
+    def spy_leveler_reset(self):
+        leveler_resets.append(1)
+        return real_leveler_reset(self)
+
+    monkeypatch.setattr(StreamingLeveler, "reset", spy_leveler_reset)
 
     in_queue: Queue = Queue()
     in_queue.put_nowait(CaptureSignal.REOPEN)  # the reopen sentinel (first)
@@ -793,6 +848,7 @@ async def test_capture_reopen_sentinel_resets_context_and_gate(monkeypatch):
 
     assert fake.resets == 1  # the sentinel triggers _reset_context once
     assert reset_calls == [1]  # gate.reset once as well
+    assert leveler_resets == [1]  # and leveler.reset
     assert (
         len(transport.packets) == 1
     )  # the sentinel produces no packet (only the block)
@@ -832,3 +888,91 @@ async def test_vc_loop_lets_the_reference_follow_only_while_the_vad_gate_is_open
     monkeypatch.setattr("vspeech.lib.vad.speech_probs", lambda *_a, **_k: next(probs))
     await _run_vc_loop(monkeypatch, sv, object(), 2)
     assert seen == [True, False]
+
+
+# --- the output leveler (ADR-0095) ------------------------------------------
+
+
+async def test_vc_loop_hands_the_leveler_the_gate_mask_and_the_output_rate(
+    monkeypatch,
+):
+    """The leveler's speech verdict is the gate's per-sample mask for this emit, and it
+    frames the emit at the **output** rate. Watching both: passing the window gains
+    (5 values) instead of the mask, or 16k, would otherwise stay green."""
+    from vspeech.config import StreamVcConfig
+    from vspeech.stream_vc.leveler import StreamingLeveler
+
+    sv = StreamVcConfig(vad_gate=True, leveler=True)
+    seen: list[tuple[int | None, int]] = []
+    real_apply = StreamingLeveler.apply
+
+    def spy_apply(self, out_i16, speech, sample_rate):
+        seen.append((None if speech is None else int(speech.shape[0]), sample_rate))
+        return real_apply(self, out_i16, speech, sample_rate)
+
+    monkeypatch.setattr(StreamingLeveler, "apply", spy_apply)
+    monkeypatch.setattr("vspeech.lib.vad.speech_probs", lambda *_a, **_k: np.ones(5))
+    await _run_vc_loop(monkeypatch, sv, object(), 2)
+    # _VC_OUT is 6400 samples; target_sample_rate=40000 comes from the runtime stub.
+    assert seen == [(6400, 40000), (6400, 40000)]
+
+
+async def test_vc_loop_applies_the_leveler_before_the_envelope_and_the_gate(
+    monkeypatch,
+):
+    """Order: RVC output -> leveler -> input envelope -> VAD gate. The leveler evens out
+    the model's own unevenness first; the envelope then lays the input's shape on top
+    (reversed, the leveler would fill in the dips the envelope meant to make); the gate
+    cuts silence last."""
+    from vspeech.config import StreamVcConfig
+    from vspeech.stream_vc.envelope import StreamingEnvelope
+    from vspeech.stream_vc.leveler import StreamingLeveler
+
+    sv = StreamVcConfig(vad_gate=True, leveler=True, envelope_follow=True)
+    order: list[str] = []
+    real_lev = StreamingLeveler.apply
+    real_env = StreamingEnvelope.apply
+    real_mask = StreamingVadGate.apply_mask
+
+    def spy_lev(self, *a):
+        order.append("leveler")
+        return real_lev(self, *a)
+
+    def spy_env(self, *a):
+        order.append("envelope")
+        return real_env(self, *a)
+
+    def spy_mask(out_i16, mask):
+        order.append("gate")
+        return real_mask(out_i16, mask)
+
+    monkeypatch.setattr(StreamingLeveler, "apply", spy_lev)
+    monkeypatch.setattr(StreamingEnvelope, "apply", spy_env)
+    monkeypatch.setattr(StreamingVadGate, "apply_mask", staticmethod(spy_mask))
+    monkeypatch.setattr("vspeech.lib.vad.speech_probs", lambda *_a, **_k: np.ones(5))
+    await _run_vc_loop(monkeypatch, sv, object(), 2)
+    assert order == ["leveler", "envelope", "gate"] * 2
+
+
+async def test_vc_loop_hands_the_leveler_no_verdict_when_the_vad_fails(monkeypatch):
+    """The gate fails open on a VAD error (ADR-0059); the leveler then gets no verdict
+    and passes the block through rather than leveling ungated audio."""
+    from vspeech.config import StreamVcConfig
+    from vspeech.stream_vc.leveler import StreamingLeveler
+
+    sv = StreamVcConfig(vad_gate=True, leveler=True)
+    seen: list[object] = []
+    real_apply = StreamingLeveler.apply
+
+    def spy_apply(self, out_i16, speech, sample_rate):
+        seen.append(speech)
+        return real_apply(self, out_i16, speech, sample_rate)
+
+    monkeypatch.setattr(StreamingLeveler, "apply", spy_apply)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("vad broke")
+
+    monkeypatch.setattr("vspeech.lib.vad.speech_probs", boom)
+    await _run_vc_loop(monkeypatch, sv, object(), 2)
+    assert seen == [None, None]

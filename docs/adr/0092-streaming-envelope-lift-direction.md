@@ -2,7 +2,7 @@
 
 - Status: Accepted (extends [0018](0018-rvc-envelope-duck-only.md))
 - Date: 2026-08-29
-- Related: [0017](0017-rvc-input-envelope-shape-transfer.md), [0018](0018-rvc-envelope-duck-only.md), [0057](0057-streaming-input-envelope-rolling-ema.md), [0065](0065-streaming-envelope-seam-handover.md), [0093](0093-envelope-reference-follows-speech-only.md)
+- Related: [0017](0017-rvc-input-envelope-shape-transfer.md), [0018](0018-rvc-envelope-duck-only.md), [0057](0057-streaming-input-envelope-rolling-ema.md), [0065](0065-streaming-envelope-seam-handover.md), [0093](0093-envelope-reference-follows-speech-only.md), [0095](0095-stream-vc-output-leveler-gated-by-vad.md)（却下した出力 AGC を VAD 連動で採用）
 
 ## Context
 

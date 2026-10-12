@@ -291,3 +291,62 @@ def test_envelope_strength_accepts_the_lift_direction():
         {"stream_vc": {"envelope_strength": -0.3, "envelope_max_gain": 2.0}}
     ).stream_vc
     assert sv.envelope_strength == -0.3
+
+
+def test_leveler_defaults_off():
+    sv = Config().stream_vc
+    assert sv.leveler is False
+    assert sv.leveler_strength == 1.0
+    assert sv.leveler_min_gain == 0.5
+    assert sv.leveler_max_gain == 2.0
+    assert sv.leveler_ema_ms == 1000.0
+    assert sv.leveler_release_ms == 200.0
+
+
+def test_leveler_parses_with_the_vad_gate():
+    sv = Config.model_validate(
+        {
+            "stream_vc": {
+                "leveler": True,
+                "vad_gate": True,
+                "leveler_strength": 0.7,
+                "leveler_max_gain": 3.0,
+                "leveler_release_ms": 120.0,
+            }
+        }
+    ).stream_vc
+    assert sv.leveler is True
+    assert (sv.leveler_strength, sv.leveler_max_gain, sv.leveler_release_ms) == (
+        0.7,
+        3.0,
+        120.0,
+    )
+
+
+def test_leveler_without_the_vad_gate_is_rejected():
+    """Leveling without a speech verdict is the ungated AGC ADR-0092 rejected: the gain
+    saturates in silence and lifts the noise floor. Fail loud at config time."""
+    import pytest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="vad_gate"):
+        Config.model_validate({"stream_vc": {"leveler": True, "vad_gate": False}})
+
+
+def test_leveler_min_gain_is_at_most_unity():
+    # min_gain <= 1 <= max_gain is enforced by the field bounds, not a validator.
+    import pytest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Config.model_validate(
+            {"stream_vc": {"leveler_min_gain": 1.5, "leveler_max_gain": 1.0}}
+        )
+
+
+def test_leveler_strength_is_a_fraction():
+    import pytest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Config.model_validate({"stream_vc": {"leveler_strength": 1.5}})

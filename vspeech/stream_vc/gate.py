@@ -68,10 +68,10 @@ _WINDOW_MS = VAD_WINDOW_SAMPLES * 1000.0 / VAD_SAMPLE_RATE
 class StreamingVadGate:
     """A 32ms-window gate mask plus application with emit-delay correction.
 
-    `window_gains()` returns this block's per-window gains and `apply()` maps them onto
-    the emit's sample grid (with the delay correction) and multiplies. The state is just
-    two things: how many windows have passed since speech was last seen, and the mask
-    history of the most recent blocks.
+    `window_gains()` returns this block's per-window gains, `sample_gains()` maps them
+    onto the emit's sample grid (with the delay correction) and `apply_mask()` multiplies
+    (`apply()` is the two in one). The state is just two things: how many windows have
+    passed since speech was last seen, and the mask history of the most recent blocks.
     """
 
     def __init__(self, threshold: float, hangover_ms: float, min_gain: float) -> None:
@@ -160,7 +160,42 @@ class StreamingVadGate:
         sample_rate: int,
     ) -> NDArray[np.int16]:
         """Map the window gains onto the emit's sample grid and multiply (with delay
-        correction).
+        correction): `apply_mask(out, sample_gains(...))` in one call.
+
+        The runner uses the two steps separately, because the output leveler needs the
+        same mask as its speech verdict before the gate multiplies (ADR-0095); this
+        composition is kept for everything that wants the gate alone.
+        """
+        n = int(out_i16.shape[0])
+        if n == 0 or gains.shape[0] == 0:
+            return out_i16
+        return self.apply_mask(
+            out_i16, self.sample_gains(gains, delay_samples, n, sample_rate)
+        )
+
+    @staticmethod
+    def apply_mask(
+        out_i16: NDArray[np.int16], mask: NDArray[np.float64]
+    ) -> NDArray[np.int16]:
+        """Multiply the emit by its per-sample mask. An all-1.0 mask returns the input
+        object as-is, so an open gate stays bit-identical to no gate."""
+        import numpy as np
+
+        if out_i16.shape[0] == 0 or float(mask.min()) == 1.0:
+            return out_i16
+        out_f = out_i16.astype(np.float32) * mask
+        return np.clip(np.rint(out_f), -32768.0, 32767.0).astype(np.int16)
+
+    def sample_gains(
+        self,
+        gains: NDArray[np.float64],
+        delay_samples: int,
+        n: int,
+        sample_rate: int,
+    ) -> NDArray[np.float64]:
+        """Map this block's window gains onto the emit's `n`-sample grid (with delay
+        correction) and return the per-sample mask. Advances the mask history, so it is
+        called once per block.
 
         The sound carried by emit sample j sits at position `j - delay_samples` (at the
         output rate) relative to the start of the input block, so the mask is shifted by
@@ -176,17 +211,16 @@ class StreamingVadGate:
         ticks, which is why `StreamingVc` publishes the **nominal** delay, excluding
         SOLA's lag (ADR-0059).
 
-        All-1.0 gains (with the history also all 1.0) take an identity fast path
-        that returns the input object as-is: with continuous speech, or with the feature
-        off by default, the output is bit-identical to the ungated one (the single block
-        right after startup or a reset is the exception, since it opens from the closed
-        state).
+        All-1.0 gains (with the history also all 1.0) take a fast path that returns a
+        mask of ones without interpolating: with continuous speech, or with the feature
+        off by default, `apply_mask` then leaves the emit bit-identical to the ungated
+        one (the single block right after startup or a reset is the exception, since it
+        opens from the closed state).
         """
         import numpy as np
 
-        n = int(out_i16.shape[0])
         if n == 0 or gains.shape[0] == 0:
-            return out_i16
+            return np.ones(n, dtype=np.float64)
         # Output samples per window. Window centres are laid out on this grid and linearly
         # interpolated.
         step = VAD_WINDOW_SAMPLES * sample_rate / VAD_SAMPLE_RATE
@@ -218,7 +252,7 @@ class StreamingVadGate:
         self._history.append((gains, n))
         del self._history[:-need]
         if float(gains.min()) == 1.0 and all(float(g.min()) == 1.0 for g, _ in history):
-            return out_i16
+            return np.ones(n, dtype=np.float64)
         # Each history block's origin is its own emit length earlier, accumulated. Using
         # the stored emit length rather than assuming it equals `n` keeps a length change
         # from silently shifting an origin (the same discipline as envelope.py). Note the
@@ -249,8 +283,6 @@ class StreamingVadGate:
         # opening ramp, 32ms closing ramp unchanged) would lower that floor -- an ADR-level
         # change, deferred until measurement says this rather than the hangover rearm in
         # `window_gains` is what dominates the residual.
-        gain = np.interp(
+        return np.interp(
             np.arange(n, dtype=np.float64) - delay_samples, centers, all_gains
         )
-        out_f = out_i16.astype(np.float32) * gain
-        return np.clip(np.rint(out_f), -32768.0, 32767.0).astype(np.int16)
