@@ -152,9 +152,9 @@ class StreamingLeveler:
         self._provisional = False
         # While provisional: the RMS of each frame in the current run of consecutive
         # open-gated frames under the floor, and the run's length in ms. A measured
-        # frame, a closed frame or a block without a verdict ends the run, and a
-        # confirmed reference does not track it at all (so it is bounded by the
-        # patience).
+        # frame, a closed frame, a block without a verdict or a re-seed ends the run,
+        # and a confirmed reference does not track it at all, so it never holds more
+        # than a patience's worth of frames.
         self._under: list[float] = []
         self._under_ms = 0.0
         # The gain the previous block went out with at its last sample, which is where
@@ -165,7 +165,7 @@ class StreamingLeveler:
     def reset(self) -> None:
         """Return to the cold-start state (called by the runner on pause/resume and on a
         capture reopen). The next block with speech re-establishes the reference from its
-        loudest speech frame, and the first block hands over from unity."""
+        speech-level frames (`_seed`), and the first block hands over from unity."""
         self._ref = None
         self._gain = 1.0
         self._prev = None
@@ -260,6 +260,14 @@ class StreamingLeveler:
                     if self._under_ms > patience_ms:
                         ref = _seed(np.array(self._under))
                         confirm_from = i + 1
+                        # The run is spent. If this frame is still under the new
+                        # floor (the run's head was 20dB louder than its tail), a new
+                        # run starts from here, bounded like the first; keeping the
+                        # old frames instead would let a loud head in the run pin the
+                        # seed, and a voice 20dB under that head could never confirm
+                        # it -- the permanent no-op this exists to remove.
+                        self._under = []
+                        self._under_ms = 0.0
                 if rms >= ref * _FLOOR_RATIO:
                     self._under = []
                     self._under_ms = 0.0

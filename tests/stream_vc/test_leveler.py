@@ -357,7 +357,9 @@ def test_a_reference_stuck_far_above_the_speech_is_reseeded_after_the_patience()
     cold = np.concatenate([_out(20000, _FRAME), _out(1200, 4 * _FRAME)])
     # reference := 20000 (1200 is 24dB under it); the cough cannot confirm itself.
     lev.apply(cold, _speech(), _RATE)
-    for _ in range(3):  # 128 + 320ms of open-gated voice under the floor > 360ms
+    # 128ms of the cold block + 160ms blocks: the run passes 360ms in the second block
+    # (384ms) and re-seeds; the frames after it, and the third block, confirm it.
+    for _ in range(3):
         lev.apply(_out(1200), _speech(), _RATE)
     got = lev.apply(_out(600), _speech(), _RATE)  # re-seeded at 1200: 600 is lifted
     # x2 wanted; the re-seeded reference then follows the 600 frames down a little
@@ -384,9 +386,12 @@ def test_a_confirmed_reference_is_not_reseeded_by_a_long_open_gated_pause():
 
 def test_the_hangover_tail_does_not_trip_the_patience():
     """The tail is bounded by the hangover and ends with the gate closing, so split
-    runs of under-floor frames, each shorter than the patience, never re-seed."""
+    runs of under-floor frames, each shorter than the patience, never re-seed. The
+    reference is seeded by one block and left provisional: a confirmed one does not
+    track runs at all, and this is the test of the run being reset by a closed
+    frame."""
     lev = _lev(hangover_ms=200.0)
-    _settle(lev)
+    lev.apply(_out(_AMP), _speech(), _RATE)  # seeds; nothing confirms it yet
     tail = _out(_AMP // 100)
     for _ in range(2):
         for _ in range(2):  # 320ms open-gated noise tail (< 200 + 160ms)
@@ -394,3 +399,15 @@ def test_the_hangover_tail_does_not_trip_the_patience():
         lev.apply(tail.copy(), np.zeros(_BLOCK), _RATE)  # the gate closes: run reset
     got = lev.apply(_out(_AMP // 4), _speech(), _RATE)
     assert got[4 * _FRAME + _FRAME // 2] > _AMP // 4 * 1.9  # reference still _AMP
+
+
+def test_a_run_never_holds_more_than_a_patience_of_frames():
+    """A re-seed spends the run. Otherwise, when the run's head is 20dB louder than
+    its tail, the trigger frame sits under the new floor, every later frame re-seeds
+    again from the same ever-growing list, and a loud head in it pins the seed."""
+    lev = _lev(hangover_ms=200.0)
+    cold = np.concatenate([_out(20000, _FRAME), _out(1700, 4 * _FRAME)])
+    lev.apply(cold, _speech(), _RATE)
+    for _ in range(40):  # 6.4s of open-gated noise far under everything
+        lev.apply(_out(10), _speech(), _RATE)
+    assert len(lev._under) <= 360.0 / 32.0 + 1
