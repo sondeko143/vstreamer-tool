@@ -401,10 +401,24 @@ def test_the_hangover_tail_does_not_trip_the_patience():
     assert got[4 * _FRAME + _FRAME // 2] > _AMP // 4 * 1.9  # reference still _AMP
 
 
+def test_a_loud_head_in_a_spent_run_cannot_pin_the_seed():
+    """A re-seed spends the run. Keeping its frames would let a loud head (a laugh
+    the cough's floor admitted) stay in every later re-seed and pin the seed there,
+    and a voice 20dB under it could never confirm the reference: the permanent no-op
+    the re-seed exists to remove. With the run cleared, the voice re-seeds and is
+    leveled."""
+    lev = _lev(hangover_ms=200.0)
+    cold = np.concatenate([_out(20000, _FRAME), _out(1900, 4 * _FRAME)])
+    lev.apply(cold, _speech(), _RATE)  # cough seeds 20000; the laugh (1900) is under
+    for _ in range(40):  # 6.4s of voice at 150, 22dB under the laugh
+        lev.apply(_out(150), _speech(), _RATE)
+    got = lev.apply(_out(75), _speech(), _RATE)
+    assert got[4 * _FRAME + _FRAME // 2] > 75 * 1.8  # reference at the voice: lifted
+
+
 def test_a_run_never_holds_more_than_a_patience_of_frames():
-    """A re-seed spends the run. Otherwise, when the run's head is 20dB louder than
-    its tail, the trigger frame sits under the new floor, every later frame re-seeds
-    again from the same ever-growing list, and a loud head in it pins the seed."""
+    """The memory bound behind the test above: the run is private state, but it is
+    the one list in the class that grows per frame, so its bound is pinned directly."""
     lev = _lev(hangover_ms=200.0)
     cold = np.concatenate([_out(20000, _FRAME), _out(1700, 4 * _FRAME)])
     lev.apply(cold, _speech(), _RATE)

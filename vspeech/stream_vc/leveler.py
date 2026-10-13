@@ -260,12 +260,13 @@ class StreamingLeveler:
                     if self._under_ms > patience_ms:
                         ref = _seed(np.array(self._under))
                         confirm_from = i + 1
-                        # The run is spent. If this frame is still under the new
-                        # floor (the run's head was 20dB louder than its tail), a new
-                        # run starts from here, bounded like the first; keeping the
-                        # old frames instead would let a loud head in the run pin the
-                        # seed, and a voice 20dB under that head could never confirm
-                        # it -- the permanent no-op this exists to remove.
+                        # The run is spent. If the frames that follow are still
+                        # under the new floor (the run's head was 20dB louder than
+                        # its tail), they start a new run, bounded like the first;
+                        # keeping the old frames instead would let a loud head in the
+                        # run pin the seed, and a voice 20dB under that head could
+                        # never confirm it -- the permanent no-op this exists to
+                        # remove.
                         self._under = []
                         self._under_ms = 0.0
                 if rms >= ref * _FLOOR_RATIO:
