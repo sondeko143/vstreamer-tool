@@ -18,8 +18,18 @@ to the noise floor. The leveler does not know what a VAD is -- the decision stay
 place (ADR-0093's discipline). Two things the mask alone gets wrong were measured on a
 real recording and are handled here: the gate's hangover keeps the mask open over the
 model's noise floor after each phrase (a frame more than `_FLOOR_DB` under the reference
-is treated as non-speech), and the first open frame of a phrase is the gate's opening
-ramp (the reference cold-starts from the block's loudest speech frame, not its first).
+is treated as non-speech), and the first open frame of a phrase is mostly pre-onset
+audio, since the mask's ramp ends mid-frame (the reference cold-starts from the frames
+at the block's speech level, not from its first open frame). A seed can still be
+wrong -- a cough the VAD let through at startup puts the reference 20dB over the voice,
+and then nothing is ever measured again -- so a reference is *provisional* until a
+speech frame outside the block that seeded it has been measured against it: while
+provisional, open-gated audio that stays under the floor for longer than `hangover_ms`
+plus a grace is taken as the voice and the reference is re-seeded from it. A confirmed
+reference is trusted over such a run instead: measured on a 180s lecture, the VAD keeps
+the gate open through pauses 30dB under the voice ten times in three minutes (once
+within the first second), and re-seeding from those cut the next phrase at min_gain for
+a second each time.
 
 Two guards on the gain, both per frame:
 
@@ -80,7 +90,27 @@ _SILENCE_RMS = 1.0
 _FLOOR_DB = 20.0
 _FLOOR_RATIO = 10.0 ** (-_FLOOR_DB / 20.0)
 
+# Grace (ms) on top of `hangover_ms` before a run of open-gated frames under the floor
+# is taken as a provisional reference having missed the voice. The hangover bounds how
+# long the tail can stay open after speech; the grace covers the mask's half-frame ramp
+# and a stop closure butting against the tail, so a real tail never trips it (a tail
+# ends with the gate closing, which resets the run). Five frames.
+_FLOOR_GRACE_MS = 5 * _FRAME_MS
+
 _INT16_MAX = 32767.0
+
+
+def _seed(frame_rms: NDArray[np.float64]) -> float:
+    """The reference to start from, given the RMS of a run of speech frames: the linear
+    mean of those within `_FLOOR_DB` of the loudest. The loudest alone would sit about
+    one standard deviation (4-9dB at 32ms on real recordings) above the level the EMA
+    settles at and cut the first second of speech by that much; the mean of the frames
+    the floor would admit is that steady state, while the frames under it (pre-onset
+    audio, closures) stay out of the seed as they stay out of the EMA."""
+    import numpy as np
+
+    top = float(frame_rms.max())
+    return float(np.mean(frame_rms[frame_rms >= top * _FLOOR_RATIO]))
 
 
 class StreamingLeveler:
@@ -88,7 +118,15 @@ class StreamingLeveler:
 
     The state is the reference level `_ref` (a scalar, None until the first block with
     speech establishes it), the last smoothed gain `_gain` (what `release_ms` ramps
-    from), and the previous block's last frame for the seam handover.
+    from), the previous block's last frame for the seam handover, whether the reference
+    is still provisional (`_provisional`: no speech frame outside its seeding block has
+    been measured against it yet), and, while provisional, the current run of open-gated
+    frames under the floor (`_under`, see `_FLOOR_GRACE_MS`).
+
+    `hangover_ms` is the gate's `vad_hangover_ms`: how long the mask stays open after
+    speech, and therefore how long a provisional reference may exclude open-gated audio
+    before the exclusion itself is the error. The leveler still makes no speech decision
+    of its own -- it is handed one number about the decision it is given.
     """
 
     def __init__(
@@ -98,14 +136,27 @@ class StreamingLeveler:
         max_gain: float,
         ema_ms: float,
         release_ms: float,
+        hangover_ms: float,
     ) -> None:
         self.strength = strength
         self.min_gain = min_gain
         self.max_gain = max_gain
         self.ema_ms = ema_ms
         self.release_ms = release_ms
+        self.hangover_ms = hangover_ms
         self._ref: float | None = None
         self._gain = 1.0
+        # True from a seed until a speech frame from outside the seeding block (or the
+        # seeding run) is measured against it. Only a provisional reference may be
+        # re-seeded; see `_FLOOR_GRACE_MS`.
+        self._provisional = False
+        # While provisional: the RMS of each frame in the current run of consecutive
+        # open-gated frames under the floor, and the run's length in ms. A measured
+        # frame, a closed frame or a block without a verdict ends the run, and a
+        # confirmed reference does not track it at all (so it is bounded by the
+        # patience).
+        self._under: list[float] = []
+        self._under_ms = 0.0
         # The gain the previous block went out with at its last sample, which is where
         # the next block's curve starts. None right after construction or a reset: the
         # handover then starts from unity.
@@ -118,6 +169,9 @@ class StreamingLeveler:
         self._ref = None
         self._gain = 1.0
         self._prev = None
+        self._provisional = False
+        self._under = []
+        self._under_ms = 0.0
 
     def apply(
         self,
@@ -134,9 +188,13 @@ class StreamingLeveler:
         unity -- leveling without a verdict is the ungated AGC ADR-0092 rejected.
 
         A speech frame more than `_FLOOR_DB` below the reference is handled the same way
-        (the hangover's noise tail is open-gated but not speech level), and the reference
-        is cold-started from the loudest speech frame of the first block that has one,
-        not from its first: the first speech frame is the gate's opening ramp.
+        (the hangover's noise tail is open-gated but not speech level) -- unless the
+        reference is still provisional (nothing outside its seeding block has confirmed
+        it) and such frames have run on for longer than the hangover plus a grace,
+        which no tail can: then the seed missed the voice and is replaced from that
+        run. The reference is cold-started from the speech-level
+        frames of the first block that has speech, not from its first open frame, which
+        is mostly pre-onset audio.
         """
         import numpy as np
 
@@ -169,25 +227,47 @@ class StreamingLeveler:
                     float((speech[bounds[i] : bounds[i + 1]] >= 1.0).mean())
                     >= _SPEECH_FRACTION
                 ) and frame_rms[i] >= _SILENCE_RMS
-        if self._ref is None and bool(is_speech.any()):
-            # Cold start. The first speech frame of a phrase is the gate's opening ramp
+        ref = self._ref
+        # Frames from this index on may confirm a provisional reference: a seed's own
+        # frames (the seeding block, or the run a re-seed came from) cannot.
+        confirm_from = 0
+        if ref is None and bool(is_speech.any()):
+            # Cold start. The first open frame of a phrase is mostly pre-onset audio
             # (measured -59dBFS against -13dBFS speech one frame later); seeding from it
             # left the reference a full `ema_ms` below the phrase and pinned the whole
-            # phrase at min_gain. The loudest speech frame of the block is at speech
-            # level by construction, and the quieter frames around it are then inside
-            # the floor and get leveled towards it, not the other way round.
-            self._ref = float(frame_rms[is_speech].max())
+            # phrase at min_gain. Seed from the block's frames at speech level instead.
+            ref = _seed(frame_rms[is_speech])
+            self._provisional = True
+            confirm_from = n_frames
+        patience_ms = self.hangover_ms + _FLOOR_GRACE_MS
         gains = np.empty(n_frames, dtype=np.float64)
         for i in range(n_frames):
             seg = out_f[bounds[i] : bounds[i + 1]]
             target = 1.0
-            if is_speech[i]:
+            if is_speech[i] and ref is not None:
                 rms = float(frame_rms[i])
-                assert self._ref is not None
-                if rms >= self._ref * _FLOOR_RATIO:
+                if rms < ref * _FLOOR_RATIO and self._provisional:
+                    # Open-gated but far under speech level, against a reference
+                    # nothing has confirmed yet: the hangover's noise tail or a stop
+                    # closure, not measured and not lifted (the gain is steered to
+                    # unity below) -- unless it has gone on longer than any tail can,
+                    # in which case the seed missed the voice and this run is it. A
+                    # confirmed reference is trusted over such a run (the VAD does
+                    # leave the gate open through long pauses far under the voice; see
+                    # the module docstring).
+                    self._under.append(rms)
+                    self._under_ms += frame_ms
+                    if self._under_ms > patience_ms:
+                        ref = _seed(np.array(self._under))
+                        confirm_from = i + 1
+                if rms >= ref * _FLOOR_RATIO:
+                    self._under = []
+                    self._under_ms = 0.0
+                    if i >= confirm_from:
+                        self._provisional = False
                     target = float(
                         np.clip(
-                            (self._ref / rms) ** self.strength,
+                            (ref / rms) ** self.strength,
                             self.min_gain,
                             self.max_gain,
                         )
@@ -196,9 +276,14 @@ class StreamingLeveler:
                     peak = float(np.abs(seg).max())
                     if peak > 0.0:
                         target = min(target, _INT16_MAX / peak)
-                    self._ref = alpha_ref * rms + (1.0 - alpha_ref) * self._ref
-                # else: open-gated but far under speech level (the hangover's noise
-                # tail): not measured, reference frozen, gain steered to unity below.
+                    ref = alpha_ref * rms + (1.0 - alpha_ref) * ref
+            else:
+                # A closed frame or a block without a verdict ends an under-floor run:
+                # the tail always ends this way, which is what keeps it from ever
+                # reaching the patience. (The else of the floor test above is a
+                # confirmed reference's excluded frame: nothing to track.)
+                self._under = []
+                self._under_ms = 0.0
             # Cut instantly, lift at the release rate (one pole in the dB domain).
             if target < self._gain:
                 self._gain = target
@@ -215,6 +300,7 @@ class StreamingLeveler:
         # at sample 0 with it, so the seam carries no step at all. The head therefore
         # ramps over half a frame rather than a full one -- the price of having no
         # emit delay to make the seam interior (envelope.py / gate.py have one, ADR-0065).
+        self._ref = ref
         centres = (bounds[:-1] + bounds[1:]) / 2.0
         prev_gain = 1.0 if self._prev is None else self._prev
         self._prev = float(gains[-1])

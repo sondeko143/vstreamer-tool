@@ -14,10 +14,13 @@ def test_make_stream_envelope_gated_by_flag():
 def test_make_stream_leveler_gated_by_flag():
     assert make_stream_leveler(StreamVcConfig()) is None  # default off
     lev = make_stream_leveler(
-        StreamVcConfig(leveler=True, vad_gate=True, leveler_strength=0.7)
+        StreamVcConfig(
+            leveler=True, vad_gate=True, leveler_strength=0.7, vad_hangover_ms=333.0
+        )
     )
     assert lev is not None
     assert lev.strength == 0.7
+    assert lev.hangover_ms == 333.0  # the floor's patience is derived from it
 
 
 def test_make_stream_packet_pts_is_seq_times_hop():

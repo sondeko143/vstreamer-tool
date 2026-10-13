@@ -24,6 +24,7 @@ def _lev(**kw):
         max_gain=2.0,
         ema_ms=1000.0,
         release_ms=1.0,  # effectively instant unless a test says otherwise
+        hangover_ms=200.0,
     )
     base.update(kw)
     return StreamingLeveler(**base)
@@ -316,16 +317,18 @@ def test_frames_far_below_the_reference_steer_a_cut_gain_back_to_unity():
     _settle(lev)
     lev.apply(_out(2 * _AMP), _speech(), _RATE)  # cut to 0.5
     g = _gain(lev.apply(_out(_AMP // 100), _speech(), _RATE), _AMP // 100)
-    assert g[0] < 0.6
+    assert g[0] < 0.6  # continues from the cut, no step at the seam
     assert np.all(np.diff(g) >= -1e-9)
-    assert g[-1] <= 1.0 + 1e-9
+    assert g[-1] > g[0]  # steered, not held
+    assert g[-1] <= 1.0 + 1e-9  # and never lifted above unity
 
 
-def test_cold_start_takes_the_loudest_speech_frame_of_the_block_as_reference():
-    """The first speech frame after a cold start is the gate's opening ramp (measured
-    -59dBFS against -13dBFS speech 32ms later); seeding the reference from it pinned
-    the whole first phrase at min_gain while the 1000ms EMA caught up. The reference
-    is seeded from the loudest speech frame of the first block with speech instead."""
+def test_cold_start_takes_the_speech_level_frames_of_the_block_as_reference():
+    """The first open frame after a cold start is mostly pre-onset audio (the mask's
+    ramp ends mid-frame; measured -59dBFS against -13dBFS speech 32ms later); seeding
+    the reference from it pinned the whole first phrase at min_gain while the 1000ms
+    EMA caught up. The reference is seeded from the frames of the first block with
+    speech that are within the floor of its loudest one instead."""
     lev = _lev()
     block = np.concatenate([_out(_AMP // 100, _FRAME), _out(_AMP, 4 * _FRAME)])
     got = lev.apply(block, _speech(), _RATE)
@@ -337,7 +340,57 @@ def test_cold_start_lifts_a_quieter_lead_frame_towards_the_loudest():
     lev = _lev()
     block = np.concatenate([_out(_AMP // 2, _FRAME), _out(_AMP, 4 * _FRAME)])
     got = lev.apply(block, _speech(), _RATE)
-    assert got[_FRAME // 2] > _AMP // 2 * 1.9  # 6dB under the loudest: lifted x2
-    # The lead frame is inside the floor, so it is measured and nudges the reference
-    # down by its EMA share (1.5% at 1000ms): the phrase sits a hair under unity.
-    assert abs(int(got[3 * _FRAME + _FRAME // 2]) - _AMP) < _AMP * 0.02
+    # The lead frame is inside the floor, so it is part of the seed (the linear mean
+    # of the block's speech-level frames = 9000, the EMA's own steady state for them)
+    # and is then measured: lifted x1.8 while the phrase sits a little under unity.
+    assert got[_FRAME // 2] > _AMP // 2 * 1.7
+    assert _AMP * 0.85 < got[3 * _FRAME + _FRAME // 2] < _AMP
+
+
+def test_a_reference_stuck_far_above_the_speech_is_reseeded_after_the_patience():
+    """A loud transient the VAD let through (a cough at startup) seeds the reference
+    20dB over the voice; with every voice frame then under the floor, nothing would
+    ever measure again and the leveler would be a silent no-op for the session. Open-
+    gated audio that stays under the floor for longer than the hangover (plus a grace)
+    cannot be the hangover's tail, so the reference is re-seeded from that run."""
+    lev = _lev(hangover_ms=200.0)
+    cold = np.concatenate([_out(20000, _FRAME), _out(1200, 4 * _FRAME)])
+    # reference := 20000 (1200 is 24dB under it); the cough cannot confirm itself.
+    lev.apply(cold, _speech(), _RATE)
+    for _ in range(3):  # 128 + 320ms of open-gated voice under the floor > 360ms
+        lev.apply(_out(1200), _speech(), _RATE)
+    got = lev.apply(_out(600), _speech(), _RATE)  # re-seeded at 1200: 600 is lifted
+    # x2 wanted; the re-seeded reference then follows the 600 frames down a little
+    # over the block (ema 1000ms), so close, not exact.
+    assert got[4 * _FRAME + _FRAME // 2] > 600 * 1.8
+
+
+def test_a_confirmed_reference_is_not_reseeded_by_a_long_open_gated_pause():
+    """Measured on a 180s lecture: the VAD keeps the gate open through pauses at
+    -40..-50dBFS for well over the hangover, ten times in three minutes, once within
+    the first second of speech. Re-seeding from those put the reference 30dB under the
+    voice and cut the next phrase at min_gain for a second each time. A reference that
+    one speech frame outside its seeding block has confirmed is trusted over such a
+    run; only a provisional one is replaced."""
+    lev = _lev(hangover_ms=200.0)
+    lev.apply(_out(_AMP), _speech(), _RATE)  # seeds
+    lev.apply(_out(_AMP), _speech(), _RATE)  # confirms
+    pause = _out(_AMP // 100)
+    for _ in range(4):  # 640ms open-gated, 40dB under: far past the patience
+        assert np.array_equal(lev.apply(pause.copy(), _speech(), _RATE), pause)
+    got = lev.apply(_out(_AMP // 4), _speech(), _RATE)
+    assert got[4 * _FRAME + _FRAME // 2] > _AMP // 4 * 1.9  # reference still _AMP
+
+
+def test_the_hangover_tail_does_not_trip_the_patience():
+    """The tail is bounded by the hangover and ends with the gate closing, so split
+    runs of under-floor frames, each shorter than the patience, never re-seed."""
+    lev = _lev(hangover_ms=200.0)
+    _settle(lev)
+    tail = _out(_AMP // 100)
+    for _ in range(2):
+        for _ in range(2):  # 320ms open-gated noise tail (< 200 + 160ms)
+            assert np.array_equal(lev.apply(tail.copy(), _speech(), _RATE), tail)
+        lev.apply(tail.copy(), np.zeros(_BLOCK), _RATE)  # the gate closes: run reset
+    got = lev.apply(_out(_AMP // 4), _speech(), _RATE)
+    assert got[4 * _FRAME + _FRAME // 2] > _AMP // 4 * 1.9  # reference still _AMP

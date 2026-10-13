@@ -104,6 +104,9 @@ def make_stream_leveler(sv_config: StreamVcConfig) -> StreamingLeveler | None:
         max_gain=sv_config.leveler_max_gain,
         ema_ms=sv_config.leveler_ema_ms,
         release_ms=sv_config.leveler_release_ms,
+        # How long the gate keeps the mask open after speech bounds how long the
+        # leveler may trust its floor (ADR-0095).
+        hangover_ms=sv_config.vad_hangover_ms,
     )
 
 
