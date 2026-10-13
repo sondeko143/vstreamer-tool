@@ -15,7 +15,11 @@ frames (and a block with no verdict at all) are not measured, the reference is f
 across them, and their gain is steered back to unity at the release rate (instantly
 when that is a cut), so silence never saturates the gain and never drags the reference
 to the noise floor. The leveler does not know what a VAD is -- the decision stays in one
-place (ADR-0093's discipline).
+place (ADR-0093's discipline). Two things the mask alone gets wrong were measured on a
+real recording and are handled here: the gate's hangover keeps the mask open over the
+model's noise floor after each phrase (a frame more than `_FLOOR_DB` under the reference
+is treated as non-speech), and the first open frame of a phrase is the gate's opening
+ramp (the reference cold-starts from the block's loudest speech frame, not its first).
 
 Two guards on the gain, both per frame:
 
@@ -61,7 +65,20 @@ _SPEECH_FRACTION = 0.5
 # Frames below this RMS (int16 scale; 1.0 is -90dB) are treated as non-speech even when
 # the mask is open: they are digital silence (a zeros context right after a reset, or a
 # dropped block), and both `ref / rms` and the reference update would be poisoned by it.
+# Only the cold start depends on it; once a reference exists `_FLOOR_DB` is the guard.
 _SILENCE_RMS = 1.0
+
+# A speech frame more than this far below the reference is not at speech level and is
+# handled like a non-speech frame: not measured, reference frozen, gain steered to unity.
+# Relative to the reference, never an absolute level (that was the ungated AGC ADR-0092
+# rejected). The gate's hangover keeps the mask open for `vad_hangover_ms` after speech,
+# and in those frames the emit is the model's noise floor, 40-60dB under the speech;
+# measured on the user's own recording, those frames dragged the reference 2.5-2.8dB
+# down at every pause and were themselves lifted by up to +4.7dB. 20dB is well outside
+# the frame-to-frame spread of speech itself (std 7-8dB at 32ms on a real recording),
+# so a quiet syllable is still inside it.
+_FLOOR_DB = 20.0
+_FLOOR_RATIO = 10.0 ** (-_FLOOR_DB / 20.0)
 
 _INT16_MAX = 32767.0
 
@@ -69,9 +86,9 @@ _INT16_MAX = 32767.0
 class StreamingLeveler:
     """Per-frame output leveling against a rolling-EMA reference of speech frames.
 
-    The state is the reference level `_ref` (a scalar, None until the first speech frame
-    establishes it), the last smoothed gain `_gain` (what `release_ms` ramps from), and
-    the previous block's last frame for the seam handover.
+    The state is the reference level `_ref` (a scalar, None until the first block with
+    speech establishes it), the last smoothed gain `_gain` (what `release_ms` ramps
+    from), and the previous block's last frame for the seam handover.
     """
 
     def __init__(
@@ -96,8 +113,8 @@ class StreamingLeveler:
 
     def reset(self) -> None:
         """Return to the cold-start state (called by the runner on pause/resume and on a
-        capture reopen). The next speech frame re-establishes the reference from its own
-        level, and the first block hands over from unity."""
+        capture reopen). The next block with speech re-establishes the reference from its
+        loudest speech frame, and the first block hands over from unity."""
         self._ref = None
         self._gain = 1.0
         self._prev = None
@@ -115,6 +132,11 @@ class StreamingLeveler:
         1.0. `None` means there is no verdict for this block (the gate failed open):
         nothing is measured, the reference is frozen, and the gain is steered back to
         unity -- leveling without a verdict is the ungated AGC ADR-0092 rejected.
+
+        A speech frame more than `_FLOOR_DB` below the reference is handled the same way
+        (the hangover's noise tail is open-gated but not speech level), and the reference
+        is cold-started from the loudest speech frame of the first block that has one,
+        not from its first: the first speech frame is the gate's opening ramp.
         """
         import numpy as np
 
@@ -137,19 +159,32 @@ class StreamingLeveler:
             1.0 - math.exp(-frame_ms / self.release_ms) if self.release_ms > 0 else 1.0
         )
         out_f = out_i16.astype(np.float64)
+        frame_rms = np.empty(n_frames, dtype=np.float64)
+        is_speech = np.zeros(n_frames, dtype=bool)
+        for i in range(n_frames):
+            seg = out_f[bounds[i] : bounds[i + 1]]
+            frame_rms[i] = float(np.sqrt(np.mean(seg**2))) if seg.shape[0] else 0.0
+            if speech is not None and seg.shape[0]:
+                is_speech[i] = (
+                    float((speech[bounds[i] : bounds[i + 1]] >= 1.0).mean())
+                    >= _SPEECH_FRACTION
+                ) and frame_rms[i] >= _SILENCE_RMS
+        if self._ref is None and bool(is_speech.any()):
+            # Cold start. The first speech frame of a phrase is the gate's opening ramp
+            # (measured -59dBFS against -13dBFS speech one frame later); seeding from it
+            # left the reference a full `ema_ms` below the phrase and pinned the whole
+            # phrase at min_gain. The loudest speech frame of the block is at speech
+            # level by construction, and the quieter frames around it are then inside
+            # the floor and get leveled towards it, not the other way round.
+            self._ref = float(frame_rms[is_speech].max())
         gains = np.empty(n_frames, dtype=np.float64)
         for i in range(n_frames):
             seg = out_f[bounds[i] : bounds[i + 1]]
             target = 1.0
-            if speech is not None and seg.shape[0]:
-                is_speech = (
-                    float((speech[bounds[i] : bounds[i + 1]] >= 1.0).mean())
-                    >= _SPEECH_FRACTION
-                )
-                rms = float(np.sqrt(np.mean(seg**2)))
-                if is_speech and rms >= _SILENCE_RMS:
-                    if self._ref is None:
-                        self._ref = rms
+            if is_speech[i]:
+                rms = float(frame_rms[i])
+                assert self._ref is not None
+                if rms >= self._ref * _FLOOR_RATIO:
                     target = float(
                         np.clip(
                             (self._ref / rms) ** self.strength,
@@ -162,6 +197,8 @@ class StreamingLeveler:
                     if peak > 0.0:
                         target = min(target, _INT16_MAX / peak)
                     self._ref = alpha_ref * rms + (1.0 - alpha_ref) * self._ref
+                # else: open-gated but far under speech level (the hangover's noise
+                # tail): not measured, reference frozen, gain steered to unity below.
             # Cut instantly, lift at the release rate (one pole in the dB domain).
             if target < self._gain:
                 self._gain = target

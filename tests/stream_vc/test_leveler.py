@@ -97,8 +97,9 @@ def test_strength_is_the_fraction_of_the_deviation_corrected():
 def test_min_and_max_gain_clamp():
     lev = _lev(min_gain=0.8, max_gain=1.25)
     _settle(lev)
-    lifted = lev.apply(_out(_AMP // 10), _speech(), _RATE)
-    assert abs(_gain(lifted[-_FRAME // 2], _AMP // 10) - 1.25) < 0.01
+    # -14dB under the reference (inside the 20dB measurement floor): x5 wanted.
+    lifted = lev.apply(_out(_AMP // 5), _speech(), _RATE)
+    assert abs(_gain(lifted[-_FRAME // 2], _AMP // 5) - 1.25) < 0.01
     lev2 = _lev(min_gain=0.8, max_gain=1.25)
     _settle(lev2)
     ducked = lev2.apply(_out(3 * _AMP), _speech(), _RATE)
@@ -290,3 +291,53 @@ def test_empty_block_and_digital_silence_pass_without_warnings():
     # and a silent speech frame did not poison the reference
     got = lev.apply(_out(_AMP), _speech(), _RATE)
     assert np.array_equal(got, _out(_AMP))
+
+
+# --- what counts as speech level (measured on real recordings, ADR-0095) ----------
+
+
+def test_frames_far_below_the_reference_are_neither_measured_nor_lifted():
+    """The gate's hangover keeps the mask open for 200ms after speech, and in those
+    frames the output is the model's noise floor, 40-60dB under the speech. Measured:
+    they dragged the reference 2.5-2.8dB down per pause and were themselves lifted up to
+    +4.7dB. A frame more than 20dB below the reference is therefore handled like a
+    non-speech frame: not measured, reference frozen, gain steered to unity."""
+    lev = _lev()
+    _settle(lev)
+    floor = _out(_AMP // 100)  # -40dB under the reference
+    got = lev.apply(floor.copy(), _speech(), _RATE)
+    assert np.array_equal(got, floor)  # not lifted
+    got = lev.apply(_out(_AMP // 4), _speech(), _RATE)
+    assert got[4 * _FRAME + _FRAME // 2] > _AMP // 4 * 1.9  # reference stayed at _AMP
+
+
+def test_frames_far_below_the_reference_steer_a_cut_gain_back_to_unity():
+    lev = _lev(release_ms=200.0)
+    _settle(lev)
+    lev.apply(_out(2 * _AMP), _speech(), _RATE)  # cut to 0.5
+    g = _gain(lev.apply(_out(_AMP // 100), _speech(), _RATE), _AMP // 100)
+    assert g[0] < 0.6
+    assert np.all(np.diff(g) >= -1e-9)
+    assert g[-1] <= 1.0 + 1e-9
+
+
+def test_cold_start_takes_the_loudest_speech_frame_of_the_block_as_reference():
+    """The first speech frame after a cold start is the gate's opening ramp (measured
+    -59dBFS against -13dBFS speech 32ms later); seeding the reference from it pinned
+    the whole first phrase at min_gain while the 1000ms EMA caught up. The reference
+    is seeded from the loudest speech frame of the first block with speech instead."""
+    lev = _lev()
+    block = np.concatenate([_out(_AMP // 100, _FRAME), _out(_AMP, 4 * _FRAME)])
+    got = lev.apply(block, _speech(), _RATE)
+    assert got[3 * _FRAME + _FRAME // 2] == _AMP  # the phrase sits at the reference
+    assert got[_FRAME // 2] == _AMP // 100  # the ramp frame is 40dB under: not lifted
+
+
+def test_cold_start_lifts_a_quieter_lead_frame_towards_the_loudest():
+    lev = _lev()
+    block = np.concatenate([_out(_AMP // 2, _FRAME), _out(_AMP, 4 * _FRAME)])
+    got = lev.apply(block, _speech(), _RATE)
+    assert got[_FRAME // 2] > _AMP // 2 * 1.9  # 6dB under the loudest: lifted x2
+    # The lead frame is inside the floor, so it is measured and nudges the reference
+    # down by its EMA share (1.5% at 1000ms): the phrase sits a hair under unity.
+    assert abs(int(got[3 * _FRAME + _FRAME // 2]) - _AMP) < _AMP * 0.02
