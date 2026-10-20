@@ -294,6 +294,15 @@ class StreamingLeveler:
                 self._under = []
                 self._under_ms = 0.0
             # Cut instantly, lift at the release rate (one pole in the dB domain).
+            # [Open, deferred 2026-10-21] The instant cut is what trims phrase heads:
+            # a phrase-initial syllable sits 3-9dB over the body in natural speech,
+            # so right after the gate opens it is over the running mean and is cut to
+            # it at once, down to min_gain (13 of 39 lecture phrases by more than
+            # 3dB; a per-phrase reference reset does not change that). An attack time
+            # on the cut, with the peak guard below kept instant, removes it at 100ms
+            # (13 -> 1) and costs part of the 32ms leveling. Measured, not applied:
+            # it reverses the "cut is instant" decision, so it is a new ADR
+            # superseding ADR-0095, whose Consequences hold the numbers.
             if target < self._gain:
                 self._gain = target
             else:
