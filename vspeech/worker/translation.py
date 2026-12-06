@@ -1,31 +1,33 @@
+"""The translation worker's dispatcher (ADR-0098).
+
+Three things live here, none of which touches a translation service:
+
+* `TranslationBlock` / `gather_blocks`: the chunk-aggregation step shared by every
+  backend (chunks with the same source/target language are merged into one block).
+* `translation_worker`: the loop that gathers blocks, hands them to the selected
+  backend and forwards the results.
+* `create_translation_task`: registers the worker.
+
+A backend is a module that exposes an async context manager (`TranslationBackend`).
+Entering it does the startup work (clients, credentials) and yields a `TranslateBlocks`
+callable; leaving it is the cleanup. Backends are imported lazily by `worker_type`, so
+this module imports neither the Google client nor httpx (same split as ADR-0040).
+"""
+
 from asyncio import CancelledError
 from asyncio import Queue
 from asyncio import TaskGroup
-from asyncio import sleep
 from asyncio import timeout
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncIterator
+from collections.abc import Callable
+from collections.abc import Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from functools import partial
-from html import unescape
 from time import time_ns
 
-from google.api_core.exceptions import BadRequest
-from google.auth.credentials import Credentials as BaseCredentials
-from google.cloud.exceptions import GoogleCloudError
-from google.cloud.translate_v3 import TranslateTextRequest
-from google.cloud.translate_v3 import TranslationServiceAsyncClient
-from google.cloud.translate_v3.services.translation_service.transports import (
-    TranslationServiceGrpcAsyncIOTransport,
-)
-
-from vspeech.config import GcpConfig
 from vspeech.config import TranslationConfig
+from vspeech.config import TranslationWorkerType
 from vspeech.exceptions import shutdown_worker
-from vspeech.exceptions import worker_startup
-from vspeech.lib.gcp import GAPIC_DEFAULT_CHANNEL_OPTIONS
-from vspeech.lib.gcp import create_auth_channel
-from vspeech.lib.gcp import get_credentials
-from vspeech.lib.telemetry import telemetry
 from vspeech.logger import logger
 from vspeech.shared_context import EventType
 from vspeech.shared_context import SharedContext
@@ -33,65 +35,10 @@ from vspeech.shared_context import WorkerInput
 from vspeech.shared_context import WorkerOutput
 
 
-async def translate_request(
-    client: TranslationServiceAsyncClient,
-    request: TranslateTextRequest,
-    timeout: float,
-    max_retry_count: int,
-    retry_delay_sec: float,
-):
-    num_retries = 0
-    while True:
-        try:
-            return await client.translate_text(request=request, timeout=timeout)
-        except BadRequest:
-            raise
-        except GoogleCloudError as e:
-            if max_retry_count <= num_retries:
-                raise
-            num_retries += 1
-            # Transient (e.g. a 503 when an idle gap resets the auth-metadata
-            # connection) — we retry, so log ONE concise WARNING line instead of
-            # a full ERROR traceback that floods the log on every idle reconnect.
-            # A genuine failure (retries exhausted) still surfaces via the
-            # caller's `except GoogleCloudError` with a full traceback.
-            logger.warning(
-                "translation transient error, retrying (%d/%d): %s",
-                num_retries,
-                max_retry_count,
-                e,
-            )
-            await sleep(retry_delay_sec)
-
-
-def create_translation_client(
-    credentials: BaseCredentials,
-) -> TranslationServiceAsyncClient:
-    """Build the translation client on top of an auth channel whose token refresh
-    retries.
-
-    Leaving it to `TranslationServiceAsyncClient(credentials=...)` makes api_core
-    construct `Request()` with no arguments, so the token refresh runs on a bare
-    `requests.Session` with no retries. That is where the window of grabbing a
-    roughly-one-hour-idle pooled connection and dying with ConnectionReset lives (see
-    `_AUTH_RETRY` in `vspeech.lib.gcp`), so we build the channel ourselves and inject it.
-
-    When an actual `aio.Channel` is passed as the transport, the library ignores
-    credentials and uses that channel (`_ignore_credentials`) -- i.e. the auth path
-    becomes entirely ours.
-    """
-    transport = TranslationServiceGrpcAsyncIOTransport
-    channel = create_auth_channel(
-        credentials,
-        host=transport.DEFAULT_HOST,
-        scopes=transport.AUTH_SCOPES,
-        options=GAPIC_DEFAULT_CHANNEL_OPTIONS,
-    )
-    return TranslationServiceAsyncClient(transport=transport(channel=channel))
-
-
 @dataclass
 class TranslationBlock:
+    """Chunks of one source/target language pair, merged into a single text."""
+
     text: str
     source_language_code: str | None
     target_language_code: str | None
@@ -113,80 +60,76 @@ class TranslationBlock:
         )
 
 
-async def translation_worker_google(
-    config: TranslationConfig, gcp_config: GcpConfig, in_queue: Queue[WorkerInput]
-) -> AsyncGenerator[WorkerOutput]:
-    with worker_startup("translation"):
-        credentials, project_id = get_credentials(gcp_config)
-        client = create_translation_client(credentials)
-    logger.info("translation worker [google] started")
-    while True:
-        transcribed = await in_queue.get()
-        logger.info("Got a chunk %s.", transcribed.input_id)
-        blocks: list[TranslationBlock] = []
-        blocks.append(TranslationBlock.from_transcribed_input(transcribed))
-        total_awaiting_time_sec = 0
-        total_n_chunks = 0
-        while (
-            total_awaiting_time_sec <= config.max_sec_await_total
-            or total_n_chunks <= config.max_n_chunk_await_total
-        ):
-            try:
-                await_start_time_ns = time_ns()
-                async with timeout(config.sec_await_next_text):
-                    next_transc = await in_queue.get()
-                    next_block = TranslationBlock.from_transcribed_input(next_transc)
-                    try:
-                        previous = next(b for b in blocks if b.samey(next_block))
-                        logger.info("Got a next translation chunk.")
-                        previous.text += next_block.text
-                    except StopIteration:
-                        blocks.append(
-                            TranslationBlock.from_transcribed_input(next_transc)
-                        )
-                awaited_time_ns = time_ns()
-                total_awaiting_time_sec += (
-                    awaited_time_ns - await_start_time_ns
-                ) // 1000000000
-                total_n_chunks += 1
-            except TimeoutError:
-                logger.info("Timeout awaiting a next translation chunk.")
-                break
+type TranslateBlocks = Callable[
+    [Sequence[TranslationBlock]], AsyncIterator[tuple[TranslationBlock, str]]
+]
+"""What a backend provides once started.
 
-        requests = [
-            TranslateTextRequest(
-                contents=[b.text],
-                source_language_code=b.source_language_code,
-                target_language_code=b.target_language_code,
-                parent=f"projects/{project_id}",
-            )
-            for b in blocks
-        ]
+Given the gathered blocks, yields `(block, translated_text)` one at a time, in order.
+A backend handles its own recoverable failures (log and stop yielding for that batch);
+anything it raises propagates and ends the worker.
+"""
+
+type TranslationBackend = Callable[
+    [SharedContext], AbstractAsyncContextManager[TranslateBlocks]
+]
+"""`backend(context)` is entered once per (re)build of the worker: startup on enter,
+cleanup on exit. It reads its own config sections from `context.config`."""
+
+
+async def gather_blocks(
+    config: TranslationConfig, in_queue: Queue[WorkerInput]
+) -> list[TranslationBlock]:
+    """Wait for one chunk, then keep absorbing chunks until the await budget runs out
+    or the queue stays quiet for `sec_await_next_text`."""
+    transcribed = await in_queue.get()
+    logger.info("Got a chunk %s.", transcribed.input_id)
+    blocks: list[TranslationBlock] = [
+        TranslationBlock.from_transcribed_input(transcribed)
+    ]
+    total_awaiting_time_sec = 0
+    total_n_chunks = 0
+    while (
+        total_awaiting_time_sec <= config.max_sec_await_total
+        or total_n_chunks <= config.max_n_chunk_await_total
+    ):
         try:
-            for request, block in zip(requests, blocks):
-                logger.debug("translating... %s", block.text)
-                with telemetry.timer("translation", trace_id=block.original.trace_id):
-                    response = await translate_request(
-                        client=client,
-                        request=request,
-                        timeout=gcp_config.request_timeout,
-                        max_retry_count=gcp_config.max_retry_count,
-                        retry_delay_sec=gcp_config.retry_delay_sec,
-                    )
-                translated = unescape(
-                    "".join(
-                        [
-                            translation.translated_text
-                            for translation in response.translations
-                        ]
-                    )
-                )
-                logger.info("translatedOutput: %s -> %s", block.text, translated)
-                worker_output = WorkerOutput.from_input(block.original)
-                worker_output.text = translated
-                yield worker_output
-        except GoogleCloudError as e:
-            logger.exception(e)
+            await_start_time_ns = time_ns()
+            async with timeout(config.sec_await_next_text):
+                next_transc = await in_queue.get()
+                next_block = TranslationBlock.from_transcribed_input(next_transc)
+                try:
+                    previous = next(b for b in blocks if b.samey(next_block))
+                    logger.info("Got a next translation chunk.")
+                    previous.text += next_block.text
+                except StopIteration:
+                    blocks.append(next_block)
+            awaited_time_ns = time_ns()
+            total_awaiting_time_sec += (
+                awaited_time_ns - await_start_time_ns
+            ) // 1000000000
+            total_n_chunks += 1
+        except TimeoutError:
+            logger.info("Timeout awaiting a next translation chunk.")
+            break
+    return blocks
+
+
+def select_backend(worker_type: TranslationWorkerType) -> TranslationBackend:
+    """Import and return the backend for `worker_type`.
+
+    Imports are deferred so a configuration only needs the dependencies of the backend
+    it selects.
+    """
+    if worker_type == TranslationWorkerType.GCP:
+        from vspeech.worker.translation_gcp import open_gcp_backend
+
+        return open_gcp_backend
+    if worker_type == TranslationWorkerType.PLAMO:
+        # Task 3 replaces this with: from vspeech.worker.translation_plamo import
+        # open_plamo_backend; return open_plamo_backend
+        raise NotImplementedError("translation.worker_type = PLAMO は未実装です")
+    raise ValueError(f"unknown translation worker_type: {worker_type!r}")
 
 
 async def translation_worker(
@@ -197,15 +140,18 @@ async def translation_worker(
     try:
         while True:
             context.reset_need_reload()
-            generator = partial(
-                translation_worker_google,
-                config=context.config.translation,
-                gcp_config=context.config.gcp,
-            )
-            async for translated in generator(in_queue=in_queue):
-                out_queue.put_nowait(translated)
-                if context.need_reload:
-                    break
+            backend = select_backend(context.config.translation.worker_type)
+            async with backend(context) as translate_blocks:
+                reload = False
+                while not reload:
+                    blocks = await gather_blocks(context.config.translation, in_queue)
+                    async for block, translated in translate_blocks(blocks):
+                        worker_output = WorkerOutput.from_input(block.original)
+                        worker_output.text = translated
+                        out_queue.put_nowait(worker_output)
+                        if context.need_reload:
+                            reload = True
+                            break
             if not context.running.is_set():
                 await context.running.wait()
     except CancelledError as e:

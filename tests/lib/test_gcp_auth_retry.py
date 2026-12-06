@@ -337,7 +337,7 @@ async def test_translation_client_authenticates_through_the_retrying_channel(
         TranslationServiceGrpcAsyncIOTransport,
     )
 
-    from vspeech.worker import translation
+    from vspeech.worker import translation_gcp as translation
 
     built: dict[str, Any] = {}
     original = translation.create_auth_channel
@@ -429,11 +429,9 @@ async def test_translation_worker_builds_its_client_through_the_factory(monkeypa
     factory in place and reverting only the call site keeps everything GREEN). This pins
     that the fixed path is actually used.
     """
-    from asyncio import Queue
-
-    from vspeech.config import GcpConfig
-    from vspeech.config import TranslationConfig
-    from vspeech.worker import translation
+    from vspeech.config import Config
+    from vspeech.shared_context import SharedContext
+    from vspeech.worker import translation_gcp as translation
 
     used: dict[str, bool] = {}
     monkeypatch.setattr(translation, "get_credentials", lambda cfg: (object(), "proj"))
@@ -442,11 +440,8 @@ async def test_translation_worker_builds_its_client_through_the_factory(monkeypa
         "create_translation_client",
         lambda credentials: used.setdefault("via_factory", True) and object(),
     )
-    await _start_and_stop(
-        translation.translation_worker_google(
-            config=TranslationConfig(), gcp_config=GcpConfig(), in_queue=Queue()
-        )
-    )
+    async with translation.open_gcp_backend(SharedContext(config=Config())):
+        pass
     assert used.get("via_factory") is True
 
 
