@@ -20,8 +20,8 @@ def test_plamo_section_defaults_when_omitted():
     assert cfg.plamo.base_url == "http://127.0.0.1:8000"
     assert cfg.plamo.model == "plamo-3-translate"
     assert cfg.plamo.form is None
-    assert cfg.plamo.request_timeout == 10.0
-    assert cfg.plamo.max_retry_count == 2
+    assert cfg.plamo.request_timeout == 5.0
+    assert cfg.plamo.max_retry_count == 1
     assert cfg.plamo.retry_delay_sec == 0.5
     assert cfg.plamo.max_tokens == 512
 
@@ -81,3 +81,9 @@ def test_worker_type_rejects_unknown():
 def test_plamo_bounds_rejected(key: str, value: float):
     with pytest.raises(ValidationError):
         PlamoConfig.model_validate({key: value})
+
+
+def test_plamo_rejects_unknown_keys():
+    # A mistyped key (e.g. `from` for `form`) must not be silently dropped.
+    with pytest.raises(ValidationError, match="from"):
+        Config.model_validate({"plamo": {"from": "polite"}})

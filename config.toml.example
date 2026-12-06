@@ -123,9 +123,11 @@ worker_type = "GCP"
 # PLaMo 3 Translate (Preferred Networks の翻訳専用 LLM) は vspeech の中では動かない。
 # 利用者が llama.cpp の llama-server を別に起動し、翻訳ワーカーが HTTP で訳を頼む
 # (ADR-0096〜0098)。サーバーは先に起動しておくこと。
-# 設定の形 (URL とモデル名の空チェック) は起動前の検査で見るが、ネットワークには触れない。
+# 設定の形 (URL の形とモデル名の空チェック) は起動前の検査で見るが、ネットワークには触れない。
 # サーバーの生存確認 (GET {base_url}/health) と試し訳 1 回は翻訳ワーカーの起動時に行い、
 # 失敗するとサーバーの URL を示すメッセージでパイプラインの起動が止まる。
+# サーバーがモデルを読み込み中 (/health が 503) の間だけは最大 60 秒待つので、
+# llama-server と同時に起動してよい。接続できないなど他の失敗は待たずに止まる。
 #
 # 動作確認した llama.cpp: b13024
 #   https://github.com/ggml-org/llama.cpp/releases (Windows 版は Vulkan 版と CUDA 版が
@@ -161,11 +163,14 @@ model = "plamo-3-translate"
 # 訳文の文体 "plain" / "polite"。日本語へ訳すときだけ効く。未指定 (コメントのまま) ならモデル任せ。
 # 2B では定型の挨拶などで効かないことがあった。
 # form = "polite"
-# 1 リクエストの待ち時間 (秒)。
-request_timeout = 10.0
+# 1 リクエストの待ち時間 (秒)。実測の訳 1 回は 0.2〜2 秒。
+request_timeout = 5.0
 # 再試行の最大回数と間隔 (秒)。タイムアウト・接続エラー・HTTP 5xx だけを再試行する。
 # HTTP 4xx は再試行しない。再試行が尽きたら、その発話の訳だけを捨てて次の発話へ進む。
-max_retry_count = 2
+# サーバーが応答しないとき、翻訳ワーカーは翻訳先 1 言語あたり最大
+#   request_timeout × (max_retry_count + 1) + retry_delay_sec × max_retry_count 秒
+# 止まる (既定値で 5 × 2 + 0.5 = 10.5 秒)。その間に届いた発話は後で 1 つにまとめて訳される。
+max_retry_count = 1
 retry_delay_sec = 0.5
 # 訳文の最大トークン数。
 max_tokens = 512

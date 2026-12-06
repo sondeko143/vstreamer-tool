@@ -336,6 +336,10 @@ class AmiConfig(BaseModel):
 
 
 class PlamoConfig(BaseModel):
+    # A new section with no configs in the wild to break: reject mistyped keys
+    # (e.g. `from` for `form`) instead of silently dropping them.
+    model_config = ConfigDict(extra="forbid")
+
     base_url: str = Field(
         default="http://127.0.0.1:8000",
         description="llama-server のベース URL",
@@ -349,9 +353,9 @@ class PlamoConfig(BaseModel):
         description="訳文の文体 (plain / polite)。未指定ならモデル任せ",
     )
     request_timeout: float = Field(
-        default=10.0, gt=0, description="1 リクエストの待ち時間 (秒)"
+        default=5.0, gt=0, description="1 リクエストの待ち時間 (秒)"
     )
-    max_retry_count: int = Field(default=2, ge=0, description="再試行の最大回数")
+    max_retry_count: int = Field(default=1, ge=0, description="再試行の最大回数")
     retry_delay_sec: float = Field(default=0.5, ge=0, description="再試行の間隔 (秒)")
     max_tokens: int = Field(default=512, gt=0, description="訳文の最大トークン数")
 

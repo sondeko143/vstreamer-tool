@@ -1,5 +1,6 @@
 import json
 import logging
+from asyncio import Event
 from asyncio import TaskGroup
 from asyncio import timeout
 from functools import partial
@@ -26,11 +27,13 @@ from vspeech.worker.translation_plamo import open_plamo_backend
 
 class FakeServer:
     """Records every request; chat replies are consumed from `replies` (the last one
-    repeats). A reply is a str (content), an int (HTTP status) or an exception."""
+    repeats). A reply is a str (content), an int (HTTP status), a dict (the whole JSON
+    body) or an exception. `health` is a status, or a sequence of them consumed the
+    same way."""
 
     def __init__(self, replies=("Hello",), health=200):
         self.replies = list(replies)
-        self.health = health
+        self.health = list(health) if isinstance(health, (list, tuple)) else [health]
         self.requests: list[httpx.Request] = []
 
     @property
@@ -43,14 +46,17 @@ class FakeServer:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         if request.url.path == "/health":
-            if self.health == 200:
+            health = self.health.pop(0) if len(self.health) > 1 else self.health[0]
+            if health == 200:
                 return httpx.Response(200, json={"status": "ok"})
-            return httpx.Response(self.health)
+            return httpx.Response(health)
         reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
         if isinstance(reply, Exception):
             raise reply
         if isinstance(reply, int):
             return httpx.Response(reply, json={"error": "x"})
+        if isinstance(reply, dict):
+            return httpx.Response(200, json=reply)
         return httpx.Response(
             200,
             json={"choices": [{"message": {"role": "assistant", "content": reply}}]},
@@ -162,13 +168,65 @@ async def test_empty_translation_is_logged_and_not_forwarded(caplog):
     assert any("空" in r.getMessage() for r in caplog.records)
 
 
-async def test_startup_fails_with_base_url_when_health_fails():
+async def _no_sleep(delay):
+    pytest.fail(f"must not sleep ({delay})")
+
+
+async def test_startup_fails_with_base_url_when_health_fails(monkeypatch):
+    # Only 503 (model still loading) is waited for; any other status fails at once.
+    monkeypatch.setattr(translation_plamo, "sleep", _no_sleep)
+    server = FakeServer(health=500)
+    context = _context(base_url="http://translate.example:9000")
+    with pytest.raises(WorkerStartupError, match="translate.example:9000"):
+        async with open_plamo_backend(context, transport=httpx.MockTransport(server)):
+            pytest.fail("must not start")
+    assert server.chats == []
+
+
+def _record_sleeps(monkeypatch) -> list[float]:
+    delays: list[float] = []
+
+    async def fake_sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr(translation_plamo, "sleep", fake_sleep)
+    return delays
+
+
+async def test_health_503_while_the_model_loads_is_waited_for(monkeypatch):
+    delays = _record_sleeps(monkeypatch)
+    server = FakeServer(health=[503, 503, 200])
+    async with open_plamo_backend(_context(), transport=httpx.MockTransport(server)):
+        pass
+    assert [r.url.path for r in server.requests] == [
+        "/health",
+        "/health",
+        "/health",
+        "/v1/chat/completions",
+    ]
+    assert delays == [translation_plamo.HEALTH_POLL_INTERVAL_SEC] * 2
+
+
+async def test_health_503_past_the_bound_fails_startup_with_base_url(monkeypatch):
+    delays = _record_sleeps(monkeypatch)
     server = FakeServer(health=503)
     context = _context(base_url="http://translate.example:9000")
     with pytest.raises(WorkerStartupError, match="translate.example:9000"):
         async with open_plamo_backend(context, transport=httpx.MockTransport(server)):
             pytest.fail("must not start")
     assert server.chats == []
+    assert set(delays) == {translation_plamo.HEALTH_POLL_INTERVAL_SEC}
+    assert sum(delays) == translation_plamo.HEALTH_WAIT_SEC
+    assert len(server.requests) == len(delays) + 1
+
+
+async def test_malformed_base_url_fails_startup_naming_base_url():
+    context = _context(base_url="http://127.0.0.1:80a0")
+    with pytest.raises(WorkerStartupError, match="base_url"):
+        async with open_plamo_backend(
+            context, transport=httpx.MockTransport(FakeServer())
+        ):
+            pytest.fail("must not start")
 
 
 async def test_startup_fails_when_server_is_unreachable():
@@ -223,7 +281,7 @@ async def test_transient_errors_are_retried_with_one_warning_each(caplog):
     # replies: warmup ok, then timeout, 503, success
     server = FakeServer(replies=["warm", httpx.ReadTimeout("slow"), 503, "Hi"])
     with caplog.at_level(logging.DEBUG):
-        out = await _translate(server, [_block()])
+        out = await _translate(server, [_block()], _context(max_retry_count=2))
     assert [t for _, t in out] == ["Hi"]
     assert len(server.chats) == 4
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
@@ -239,7 +297,54 @@ async def test_retries_exhausted_drops_the_utterance_and_continues(caplog):
         )
     assert [(b.text, t) for b, t in out] == [("b", "Next")]
     assert len(server.chats) == 5  # warmup + (1 + 2 retries) + next
-    assert any(r.levelno >= logging.ERROR and r.exc_info for r in caplog.records)
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+async def test_server_failure_is_one_line_naming_the_server(caplog):
+    # An outage fails every utterance: one concise line each, no traceback.
+    server = FakeServer(replies=["warm", httpx.ConnectError("refused"), 400])
+    context = _context(base_url="http://translate.example:9000", max_retry_count=0)
+    with caplog.at_level(logging.INFO):
+        out = await _translate(server, [_block("a"), _block("b")], context)
+    assert out == []
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 2
+    for record in errors:
+        assert record.exc_info is None
+        assert "translate.example:9000" in record.getMessage()
+    assert "ConnectError" in errors[0].getMessage()
+
+
+async def test_cut_at_max_tokens_is_forwarded_with_a_warning(caplog):
+    reply = {
+        "choices": [{"message": {"content": "A long trans"}, "finish_reason": "length"}]
+    }
+    server = FakeServer(replies=["warm", reply])
+    with caplog.at_level(logging.INFO):
+        out = await _translate(server, [_block("a")])
+    assert [t for _, t in out] == ["A long trans"]
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "max_tokens" in warnings[0].getMessage()
+
+
+async def test_complete_reply_logs_no_warning(caplog):
+    reply = {"choices": [{"message": {"content": "Done"}, "finish_reason": "stop"}]}
+    with caplog.at_level(logging.INFO):
+        out = await _translate(FakeServer(replies=["warm", reply]), [_block("a")])
+    assert [t for _, t in out] == ["Done"]
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+@pytest.mark.parametrize("text", ["", "   ", " \n\t"])
+async def test_blank_source_text_is_not_sent(text):
+    server = FakeServer(replies=["warm", "Next"])
+    out = await _translate(server, [_block(text), _block("b")])
+    assert [(b.text, t) for b, t in out] == [("b", "Next")]
+    assert [body["messages"][0]["content"] for body in server.bodies()] == [
+        translation_plamo.WARMUP_TEXT,
+        "b",
+    ]
 
 
 async def test_non_string_content_drops_only_that_utterance(caplog):
@@ -261,7 +366,8 @@ async def test_non_string_content_drops_only_that_utterance(caplog):
     with caplog.at_level(logging.INFO):
         out = await _translate(server, [_block("a"), _block("b")])
     assert [(b.text, t) for b, t in out] == [("b", "Next")]
-    assert any(r.levelno >= logging.ERROR for r in caplog.records)
+    # An unexpected reply shape keeps its traceback, unlike a server failure.
+    assert any(r.levelno >= logging.ERROR and r.exc_info for r in caplog.records)
 
 
 async def test_dispatcher_keeps_the_followings_of_the_input(monkeypatch):
@@ -274,7 +380,7 @@ async def test_dispatcher_keeps_the_followings_of_the_input(monkeypatch):
     )
     context = _context()
     context.config.translation.worker_type = TranslationWorkerType.PLAMO
-    context.config.translation.sec_await_next_text = 1
+    context.config.translation.sec_await_next_text = 0
     context.running.set()
     request = _block().original
     following = [[EventAddress(EventType.subtitle), EventAddress(EventType.tts)]]
@@ -315,7 +421,7 @@ async def test_translation_timer_is_recorded_with_trace_id(
     assert ("translation", "abc") in recorded
 
 
-async def test_http_client_is_closed_on_exit(monkeypatch):
+def _spy_clients(monkeypatch) -> list[httpx.AsyncClient]:
     clients: list[httpx.AsyncClient] = []
     real = httpx.AsyncClient
 
@@ -325,6 +431,20 @@ async def test_http_client_is_closed_on_exit(monkeypatch):
             clients.append(self)
 
     monkeypatch.setattr(httpx, "AsyncClient", Spy)
+    return clients
+
+
+async def test_http_client_ignores_proxy_environment(monkeypatch):
+    clients = _spy_clients(monkeypatch)
+    async with open_plamo_backend(
+        _context(), transport=httpx.MockTransport(FakeServer())
+    ):
+        pass
+    assert clients[0].trust_env is False
+
+
+async def test_http_client_is_closed_on_exit(monkeypatch):
+    clients = _spy_clients(monkeypatch)
     async with open_plamo_backend(
         _context(), transport=httpx.MockTransport(FakeServer())
     ):
@@ -333,18 +453,71 @@ async def test_http_client_is_closed_on_exit(monkeypatch):
 
 
 async def test_http_client_is_closed_when_startup_fails(monkeypatch):
-    clients: list[httpx.AsyncClient] = []
-    real = httpx.AsyncClient
-
-    class Spy(real):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            clients.append(self)
-
-    monkeypatch.setattr(httpx, "AsyncClient", Spy)
+    clients = _spy_clients(monkeypatch)
     with pytest.raises(WorkerStartupError):
         async with open_plamo_backend(
-            _context(), transport=httpx.MockTransport(FakeServer(health=503))
+            _context(), transport=httpx.MockTransport(FakeServer(health=500))
         ):
             pass
+    assert clients[0].is_closed
+
+
+def _dispatch_context(monkeypatch, handler) -> SharedContext:
+    """A context whose translation worker runs the PLaMo backend against `handler`."""
+    monkeypatch.setattr(
+        translation_plamo,
+        "open_plamo_backend",
+        partial(open_plamo_backend, transport=httpx.MockTransport(handler)),
+    )
+    context = _context()
+    context.config.translation.worker_type = TranslationWorkerType.PLAMO
+    context.config.translation.sec_await_next_text = 0
+    context.running.set()
+    return context
+
+
+async def _cancel_once(context: SharedContext, reached: Event) -> None:
+    """Run the worker on one utterance, cancel it once `reached` is set, and expect the
+    cancellation to surface as a worker shutdown."""
+    with pytest.RaisesGroup(WorkerShutdown):
+        async with TaskGroup() as tg:
+            task = create_translation_task(tg, context)
+            context.workers["translation"].in_queue.put_nowait(
+                _block("おはよう").original
+            )
+            async with timeout(10):
+                await reached.wait()
+            task.cancel()
+
+
+async def test_cancel_during_an_in_flight_request_closes_the_client(monkeypatch):
+    clients = _spy_clients(monkeypatch)
+    in_flight = Event()
+    warmup = FakeServer()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else {}
+        if request.url.path == "/health" or body["messages"][0]["content"] == (
+            translation_plamo.WARMUP_TEXT
+        ):
+            return warmup(request)
+        in_flight.set()
+        await Event().wait()  # the server never answers
+        raise AssertionError("unreachable")
+
+    await _cancel_once(_dispatch_context(monkeypatch, handler), in_flight)
+    assert clients[0].is_closed
+
+
+async def test_cancel_during_a_retry_sleep_closes_the_client(monkeypatch):
+    clients = _spy_clients(monkeypatch)
+    sleeping = Event()
+
+    async def fake_sleep(delay):
+        sleeping.set()
+        await Event().wait()
+
+    monkeypatch.setattr(translation_plamo, "sleep", fake_sleep)
+    context = _dispatch_context(monkeypatch, FakeServer(replies=["warm", 503]))
+    await _cancel_once(context, sleeping)
     assert clients[0].is_closed
