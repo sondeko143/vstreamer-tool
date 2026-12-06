@@ -181,8 +181,8 @@ MEASURED_PATHS: tuple[MeasuredPath, ...] = (
         imports=("vspeech.worker.translation", "vspeech.worker.translation_gcp"),
         covers=(
             "The translation worker's Google Cloud Translate back end (ADR-0098), reached "
-            "through the dispatcher rather than around it. This is the path that carries "
-            "the google/grpc client stack."
+            "through the dispatcher rather than around it. It is the path that carries "
+            "the google.cloud / grpc client stack."
         ),
         reaches=("google", "grpc"),
     ),
@@ -191,10 +191,12 @@ MEASURED_PATHS: tuple[MeasuredPath, ...] = (
         imports=("vspeech.worker.translation", "vspeech.worker.translation_plamo"),
         covers=(
             "The translation worker's PLaMo back end (ADR-0098): an httpx client against a "
-            "local OpenAI-compatible server. **This path is what holds the split's "
-            "boundary.** Its recorded module set contains no `google`, so a Google import "
-            "pulled in through the dispatcher arrives here as an unlisted top-level name "
-            "and is named by the failure."
+            "local OpenAI-compatible server. **This path holds the split's boundary.** It "
+            "must not load the Google Cloud client stack. `google` itself is in the "
+            "recorded set (google.protobuf, via shared_context's protobuf import), so "
+            "that name cannot signal a regression; `grpc` is absent from the set and is "
+            "what google.cloud.translate would bring, so it surfaces as an unlisted "
+            "top-level name, and the module-count and memory budgets back it up."
         ),
         reaches=("httpx",),
     ),
