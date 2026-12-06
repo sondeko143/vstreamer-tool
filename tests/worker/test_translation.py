@@ -13,6 +13,7 @@ import pytest
 from vspeech.config import Config
 from vspeech.config import TranslationConfig
 from vspeech.config import TranslationWorkerType
+from vspeech.exceptions import WorkerShutdown
 from vspeech.shared_context import EventAddress
 from vspeech.shared_context import EventType
 from vspeech.shared_context import Params
@@ -60,45 +61,104 @@ async def test_gather_blocks_merges_same_language_pair_only():
     ]
 
 
-def test_plamo_selection_never_falls_back_to_google():
-    with pytest.raises(NotImplementedError):
-        select_backend(TranslationWorkerType.PLAMO)
+def test_plamo_selection_returns_the_plamo_backend():
+    from vspeech.worker.translation_plamo import open_plamo_backend
+
+    assert select_backend(TranslationWorkerType.PLAMO) is open_plamo_backend
+
+
+def _fake_backend(name: str, opened: list[str], suffix: str = ""):
+    @asynccontextmanager
+    async def open_fake(context):
+        opened.append(name)
+
+        async def translate_blocks(blocks):
+            for block in blocks:
+                yield block, block.text.upper() + suffix
+
+        yield translate_blocks
+
+    return open_fake
 
 
 async def test_reload_rebuilds_with_new_worker_type(monkeypatch):
     opened: list[str] = []
-
-    @asynccontextmanager
-    async def open_fake(context):
-        opened.append("gcp")
-
-        async def translate_blocks(blocks):
-            for block in blocks:
-                yield block, block.text.upper()
-
-        yield translate_blocks
-
-    fake = ModuleType("vspeech.worker.translation_gcp")
-    fake.open_gcp_backend = open_fake  # ty: ignore[unresolved-attribute]
-    monkeypatch.setitem(sys.modules, "vspeech.worker.translation_gcp", fake)
+    gcp = ModuleType("vspeech.worker.translation_gcp")
+    gcp.open_gcp_backend = _fake_backend("gcp", opened)  # ty: ignore[unresolved-attribute]
+    plamo = ModuleType("vspeech.worker.translation_plamo")
+    plamo.open_plamo_backend = _fake_backend("plamo", opened, "!")  # ty: ignore[unresolved-attribute]
+    monkeypatch.setitem(sys.modules, "vspeech.worker.translation_gcp", gcp)
+    monkeypatch.setitem(sys.modules, "vspeech.worker.translation_plamo", plamo)
 
     context = SharedContext(config=Config())
+    context.config.translation.sec_await_next_text = 1
     context.running.set()
-    with pytest.RaisesGroup(NotImplementedError):
+    with pytest.RaisesGroup(WorkerShutdown):
         async with TaskGroup() as tg:
-            create_translation_task(tg, context)
+            task = create_translation_task(tg, context)
             worker = context.workers["translation"]
             worker.in_queue.put_nowait(_input("hi"))
             async with timeout(10):
                 out = await context.sender_queue.get()
             assert out.text == "HI"
-            assert opened == ["gcp"]
 
-            # Flip the backend and flag a reload: the next loop must pick up PLAMO,
-            # which is not implemented yet, so the worker fails loudly instead of
-            # carrying on with the old backend.
+            # Flip the backend and flag a reload: the next loop must use PLAMO.
             context.config.translation.worker_type = TranslationWorkerType.PLAMO
             worker.need_reload = True
             worker.in_queue.put_nowait(_input("again"))
             async with timeout(10):
-                await sleep(30)
+                out = await context.sender_queue.get()
+            # The reload flag is only honoured after an emitted output, so this one
+            # still comes from the old backend; the next one is built on PLAMO.
+            assert out.text == "AGAIN"
+            worker.in_queue.put_nowait(_input("third"))
+            async with timeout(10):
+                out = await context.sender_queue.get()
+            assert out.text == "THIRD!"
+            assert opened == ["gcp", "plamo"]
+            task.cancel()
+
+
+async def test_reload_closes_the_backend_generator_deterministically(monkeypatch):
+    closed: list[bool] = []
+    kept = []  # keeps the generator referenced, so only an explicit aclose ends it
+
+    @asynccontextmanager
+    async def open_fake(context):
+        async def translate_blocks(blocks):
+            try:
+                for block in blocks:
+                    # Flag a reload while the dispatcher is consuming this generator.
+                    context.workers["translation"].need_reload = True
+                    yield block, block.text
+            finally:
+                closed.append(True)
+
+        def wrapper(blocks):
+            gen = translate_blocks(blocks)
+            kept.append(gen)
+            return gen
+
+        yield wrapper
+
+    gcp = ModuleType("vspeech.worker.translation_gcp")
+    gcp.open_gcp_backend = open_fake  # ty: ignore[unresolved-attribute]
+    monkeypatch.setitem(sys.modules, "vspeech.worker.translation_gcp", gcp)
+
+    context = SharedContext(config=Config())
+    context.config.translation.sec_await_next_text = 1
+    context.running.set()
+    with pytest.RaisesGroup(WorkerShutdown):
+        async with TaskGroup() as tg:
+            task = create_translation_task(tg, context)
+            worker = context.workers["translation"]
+            # Two languages -> two blocks; the reload flag set mid-iteration breaks out
+            # of the generator after the first one.
+            worker.in_queue.put_nowait(_input("a", target="en"))
+            worker.in_queue.put_nowait(_input("b", target="fr"))
+            async with timeout(10):
+                await context.sender_queue.get()
+                while not closed:
+                    await sleep(0.01)
+            assert closed == [True]
+            task.cancel()

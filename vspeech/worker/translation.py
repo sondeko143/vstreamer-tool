@@ -18,10 +18,11 @@ from asyncio import CancelledError
 from asyncio import Queue
 from asyncio import TaskGroup
 from asyncio import timeout
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from collections.abc import Callable
 from collections.abc import Sequence
 from contextlib import AbstractAsyncContextManager
+from contextlib import aclosing
 from dataclasses import dataclass
 from time import time_ns
 
@@ -61,7 +62,7 @@ class TranslationBlock:
 
 
 type TranslateBlocks = Callable[
-    [Sequence[TranslationBlock]], AsyncIterator[tuple[TranslationBlock, str]]
+    [Sequence[TranslationBlock]], AsyncGenerator[tuple[TranslationBlock, str]]
 ]
 """What a backend provides once started.
 
@@ -126,9 +127,9 @@ def select_backend(worker_type: TranslationWorkerType) -> TranslationBackend:
 
         return open_gcp_backend
     if worker_type == TranslationWorkerType.PLAMO:
-        # Task 3 replaces this with: from vspeech.worker.translation_plamo import
-        # open_plamo_backend; return open_plamo_backend
-        raise NotImplementedError("translation.worker_type = PLAMO は未実装です")
+        from vspeech.worker.translation_plamo import open_plamo_backend
+
+        return open_plamo_backend
     raise ValueError(f"unknown translation worker_type: {worker_type!r}")
 
 
@@ -145,13 +146,16 @@ async def translation_worker(
                 reload = False
                 while not reload:
                     blocks = await gather_blocks(context.config.translation, in_queue)
-                    async for block, translated in translate_blocks(blocks):
-                        worker_output = WorkerOutput.from_input(block.original)
-                        worker_output.text = translated
-                        out_queue.put_nowait(worker_output)
-                        if context.need_reload:
-                            reload = True
-                            break
+                    # aclosing: breaking out on reload must release the backend's
+                    # generator (e.g. an open HTTP response) now, not at GC time.
+                    async with aclosing(translate_blocks(blocks)) as results:
+                        async for block, translated in results:
+                            worker_output = WorkerOutput.from_input(block.original)
+                            worker_output.text = translated
+                            out_queue.put_nowait(worker_output)
+                            if context.need_reload:
+                                reload = True
+                                break
             if not context.running.is_set():
                 await context.running.wait()
     except CancelledError as e:
