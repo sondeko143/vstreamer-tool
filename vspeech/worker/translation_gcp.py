@@ -5,6 +5,7 @@ only owns the Google client and the per-block request.
 """
 
 from asyncio import sleep
+from collections.abc import AsyncGenerator
 from collections.abc import AsyncIterator
 from collections.abc import Sequence
 from contextlib import asynccontextmanager
@@ -100,7 +101,7 @@ async def open_gcp_backend(
 
     async def translate_blocks(
         blocks: Sequence[TranslationBlock],
-    ) -> AsyncIterator[tuple[TranslationBlock, str]]:
+    ) -> AsyncGenerator[tuple[TranslationBlock, str]]:
         requests = [
             TranslateTextRequest(
                 contents=[b.text],
@@ -134,4 +135,8 @@ async def open_gcp_backend(
         except GoogleCloudError as e:
             logger.exception(e)
 
-    yield translate_blocks
+    try:
+        yield translate_blocks
+    finally:
+        # Release the gRPC channel on reload / cancellation.
+        await client.transport.close()

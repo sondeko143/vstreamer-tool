@@ -421,6 +421,13 @@ async def _start_and_stop(generator):
         await generator.aclose()
 
 
+class _ClosableClient:
+    class transport:  # noqa: N801 - mimics the client's `.transport.close()`
+        @staticmethod
+        async def close():
+            pass
+
+
 async def test_translation_worker_builds_its_client_through_the_factory(monkeypatch):
     """The worker really does go through `create_translation_client`.
 
@@ -438,7 +445,7 @@ async def test_translation_worker_builds_its_client_through_the_factory(monkeypa
     monkeypatch.setattr(
         translation,
         "create_translation_client",
-        lambda credentials: used.setdefault("via_factory", True) and object(),
+        lambda credentials: used.setdefault("via_factory", True) and _ClosableClient(),
     )
     async with translation.open_gcp_backend(SharedContext(config=Config())):
         pass
