@@ -188,17 +188,34 @@ MEASURED_PATHS: tuple[MeasuredPath, ...] = (
     ),
     MeasuredPath(
         name="translation_plamo",
-        imports=("vspeech.worker.translation", "vspeech.worker.translation_plamo"),
-        covers=(
-            "The translation worker's PLaMo back end (ADR-0098): an httpx client against a "
-            "local OpenAI-compatible server. **This path holds the split's boundary.** It "
-            "must not load the Google Cloud client stack. `google` itself is in the "
-            "recorded set (google.protobuf, via shared_context's protobuf import), so "
-            "that name cannot signal a regression; `grpc` is absent from the set and is "
-            "what google.cloud.translate would bring, so it surfaces as an unlisted "
-            "top-level name, and the module-count and memory budgets back it up."
+        imports=(
+            "vspeech.worker.translation",
+            "vspeech.worker.translation_plamo",
+            # What httpx defers until the backend builds its client and sends the first
+            # request: the httpcore transport (and h11 through it), anyio's asyncio
+            # backend, and certifi plus the importlib.resources readers `certifi.where()`
+            # pulls in. Traced against a real request to a local server on 2026-12-06;
+            # httpx.MockTransport bypasses httpcore, so a mocked trace under-counts.
+            "httpcore",
+            "anyio._backends._asyncio",
+            "certifi",
+            "importlib.resources._adapters",
+            "importlib.readers",
         ),
-        reaches=("httpx",),
+        covers=(
+            "The translation worker's PLaMo back end (ADR-0098) as a running pipeline "
+            "loads it: the dispatcher, the back end and httpx, plus the transport stack "
+            "httpx only imports once a client exists and a request goes out (httpcore, "
+            "h11, anyio, certifi). Those are named in `imports` so the measured chain is "
+            "the running one rather than the import-time one. **This path also holds the "
+            "split's boundary**: a PLaMo pipeline must not load the Google Cloud "
+            "translation client. If it does, that client's packages arrive as top-level "
+            "names the record does not list and the failure names them, with the "
+            "module-count and memory budgets behind it. `google` on its own cannot be "
+            "that signal, because the shared protobuf contract loads `google.protobuf` "
+            "on every path."
+        ),
+        reaches=("httpx", "httpcore", "h11", "anyio", "certifi"),
     ),
     MeasuredPath(
         name="stream_vc_producer",

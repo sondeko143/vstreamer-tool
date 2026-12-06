@@ -4,13 +4,13 @@
   "budget_rule": {
     "module_count_slack": 16,
     "rss_headroom_mib": 4.0,
-    "basis": "Calibrated on the entry_point path, the lightest one and the only one numpy is absent from: putting numpy on it takes the working set to 68.17 MiB, 3.17 MiB over that path's budget of 65.00 MiB. numpy is the lightest heavy native dependency this project installs at all, so it is the hardest realistic case. One calibration speaks for every path because every budget is `worst observed run + 4.0 MiB` rounded up: what a budget catches is that headroom, which is the same everywhere, not the level the budget sits at. If this margin ever reads UNDER, the headroom has stopped guarding anything and must be tightened; tests/test_runtime_footprint.py fails on a record that says so.",
+    "basis": "Calibrated on the entry_point path, the lightest one and the only one numpy is absent from: putting numpy on it takes the working set to 68.08 MiB, 3.08 MiB over that path's budget of 65.00 MiB. numpy is the lightest heavy native dependency this project installs at all, so it is the hardest realistic case. One calibration speaks for every path because every budget is `worst observed run + 4.0 MiB` rounded up: what a budget catches is that headroom, which is the same everywhere, not the level the budget sits at. If this margin ever reads UNDER, the headroom has stopped guarding anything and must be tightened; tests/test_runtime_footprint.py fails on a record that says so.",
     "calibration": {
       "path": "entry_point",
       "module": "numpy",
       "measured": true,
-      "working_set_mib": 68.17,
-      "over_budget_mib": 3.17,
+      "working_set_mib": 68.08,
+      "over_budget_mib": 3.08,
       "module_count": 800
     }
   },
@@ -27,12 +27,12 @@
         "basis": "len(sys.modules) after importing vspeech.main. N=10 consecutive runs: min 716, max 716 (spread 0). Budget = max + 16. ADR-0085 requires this indicator to catch pydantic_settings, measured at +31 modules on the entry point (N=10), so the slack is held below that signal -- slightly over half of it, not under -- while still absorbing the submodule shuffle of a routine dependency upgrade."
       },
       "resident_memory_mib": {
-        "observed_max": 60.13,
-        "observed_min": 59.71,
-        "observed_median": 59.94,
+        "observed_max": 60.11,
+        "observed_min": 59.7,
+        "observed_median": 59.89,
         "runs": 10,
         "budget": 65.0,
-        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.main. N=10 consecutive runs: min 59.71, median 59.94, max 60.13 MiB -- spread 0.42 MiB (0.7% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.87 MiB of headroom, about 12x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
+        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.main. N=10 consecutive runs: min 59.70, median 59.89, max 60.11 MiB -- spread 0.41 MiB (0.7% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.89 MiB of headroom, about 12x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
       },
       "top_level_modules": [
         "81d243bd2c585b0f4821__mypyc",
@@ -244,12 +244,12 @@
         "basis": "len(sys.modules) after importing vspeech.worker.transcription, av, faster_whisper, onnxruntime. N=10 consecutive runs: min 1123, max 1123 (spread 0). Budget = max + 16. ADR-0085 requires this indicator to catch pydantic_settings, measured at +31 modules on the entry point (N=10), so the slack is held below that signal -- slightly over half of it, not under -- while still absorbing the submodule shuffle of a routine dependency upgrade."
       },
       "resident_memory_mib": {
-        "observed_max": 115.93,
-        "observed_min": 115.04,
-        "observed_median": 115.32,
+        "observed_max": 115.52,
+        "observed_min": 114.25,
+        "observed_median": 115.09,
         "runs": 10,
         "budget": 120.0,
-        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.worker.transcription, av, faster_whisper, onnxruntime. N=10 consecutive runs: min 115.04, median 115.32, max 115.93 MiB -- spread 0.89 MiB (0.8% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.07 MiB of headroom, about 5x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
+        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.worker.transcription, av, faster_whisper, onnxruntime. N=10 consecutive runs: min 114.25, median 115.09, max 115.52 MiB -- spread 1.26 MiB (1.1% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.48 MiB of headroom, about 4x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
       },
       "top_level_modules": [
         "81d243bd2c585b0f4821__mypyc",
@@ -481,12 +481,12 @@
         "basis": "len(sys.modules) after importing vspeech.worker.vc, vspeech.lib.rvc, vspeech.lib.onnx_session, vspeech.lib.cuda_util, vspeech.lib.pitch_extract. N=10 consecutive runs: min 430, max 430 (spread 0). Budget = max + 16. ADR-0085 requires this indicator to catch pydantic_settings, measured at +31 modules on the entry point (N=10), so the slack is held below that signal -- slightly over half of it, not under -- while still absorbing the submodule shuffle of a routine dependency upgrade."
       },
       "resident_memory_mib": {
-        "observed_max": 72.58,
-        "observed_min": 71.19,
-        "observed_median": 71.71,
+        "observed_max": 71.97,
+        "observed_min": 70.51,
+        "observed_median": 71.29,
         "runs": 10,
-        "budget": 77.0,
-        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.worker.vc, vspeech.lib.rvc, vspeech.lib.onnx_session, vspeech.lib.cuda_util, vspeech.lib.pitch_extract. N=10 consecutive runs: min 71.19, median 71.71, max 72.58 MiB -- spread 1.39 MiB (1.9% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.42 MiB of headroom, about 3x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
+        "budget": 76.0,
+        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.worker.vc, vspeech.lib.rvc, vspeech.lib.onnx_session, vspeech.lib.cuda_util, vspeech.lib.pitch_extract. N=10 consecutive runs: min 70.51, median 71.29, max 71.97 MiB -- spread 1.46 MiB (2.0% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.03 MiB of headroom, about 3x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
       },
       "top_level_modules": [
         "__future__",
@@ -660,12 +660,12 @@
         "basis": "len(sys.modules) after importing vspeech.worker.recording, vspeech.worker.playback. N=10 consecutive runs: min 424, max 424 (spread 0). Budget = max + 16. ADR-0085 requires this indicator to catch pydantic_settings, measured at +31 modules on the entry point (N=10), so the slack is held below that signal -- slightly over half of it, not under -- while still absorbing the submodule shuffle of a routine dependency upgrade."
       },
       "resident_memory_mib": {
-        "observed_max": 57.71,
-        "observed_min": 57.26,
-        "observed_median": 57.55,
+        "observed_max": 57.7,
+        "observed_min": 57.31,
+        "observed_median": 57.43,
         "runs": 10,
         "budget": 62.0,
-        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.worker.recording, vspeech.worker.playback. N=10 consecutive runs: min 57.26, median 57.55, max 57.71 MiB -- spread 0.45 MiB (0.8% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.29 MiB of headroom, about 9x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
+        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.worker.recording, vspeech.worker.playback. N=10 consecutive runs: min 57.31, median 57.43, max 57.70 MiB -- spread 0.38 MiB (0.7% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.30 MiB of headroom, about 11x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
       },
       "top_level_modules": [
         "__future__",
@@ -847,10 +847,10 @@
       "resident_memory_mib": {
         "observed_max": 43.8,
         "observed_min": 43.52,
-        "observed_median": 43.64,
+        "observed_median": 43.63,
         "runs": 10,
         "budget": 48.0,
-        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.worker.tts, vspeech.lib.voicevox, vspeech.lib.voiceroid. N=10 consecutive runs: min 43.52, median 43.64, max 43.80 MiB -- spread 0.28 MiB (0.6% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.20 MiB of headroom, about 15x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
+        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.worker.tts, vspeech.lib.voicevox, vspeech.lib.voiceroid. N=10 consecutive runs: min 43.52, median 43.63, max 43.80 MiB -- spread 0.28 MiB (0.6% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.20 MiB of headroom, about 15x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
       },
       "top_level_modules": [
         "__future__",
@@ -1029,12 +1029,12 @@
         "basis": "len(sys.modules) after importing vspeech.worker.subtitle, vspeech.worker.subtitle_obs. N=10 consecutive runs: min 380, max 380 (spread 0). Budget = max + 16. ADR-0085 requires this indicator to catch pydantic_settings, measured at +31 modules on the entry point (N=10), so the slack is held below that signal -- slightly over half of it, not under -- while still absorbing the submodule shuffle of a routine dependency upgrade."
       },
       "resident_memory_mib": {
-        "observed_max": 42.69,
-        "observed_min": 42.36,
-        "observed_median": 42.5,
+        "observed_max": 42.66,
+        "observed_min": 42.34,
+        "observed_median": 42.53,
         "runs": 10,
         "budget": 47.0,
-        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.worker.subtitle, vspeech.worker.subtitle_obs. N=10 consecutive runs: min 42.36, median 42.50, max 42.69 MiB -- spread 0.32 MiB (0.8% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.31 MiB of headroom, about 13x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
+        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.worker.subtitle, vspeech.worker.subtitle_obs. N=10 consecutive runs: min 42.34, median 42.53, max 42.66 MiB -- spread 0.32 MiB (0.7% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.34 MiB of headroom, about 14x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
       },
       "top_level_modules": [
         "__future__",
@@ -1218,11 +1218,11 @@
       },
       "resident_memory_mib": {
         "observed_max": 42.7,
-        "observed_min": 42.2,
-        "observed_median": 42.48,
+        "observed_min": 42.38,
+        "observed_median": 42.53,
         "runs": 10,
         "budget": 47.0,
-        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.worker.subtitle, vspeech.worker.subtitle_tk. N=10 consecutive runs: min 42.20, median 42.48, max 42.70 MiB -- spread 0.50 MiB (1.2% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.30 MiB of headroom, about 9x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
+        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.worker.subtitle, vspeech.worker.subtitle_tk. N=10 consecutive runs: min 42.38, median 42.53, max 42.70 MiB -- spread 0.31 MiB (0.7% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.30 MiB of headroom, about 14x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
       },
       "top_level_modules": [
         "__future__",
@@ -1393,12 +1393,12 @@
         "basis": "len(sys.modules) after importing vspeech.worker.translation, vspeech.worker.translation_gcp. N=10 consecutive runs: min 843, max 843 (spread 0). Budget = max + 16. ADR-0085 requires this indicator to catch pydantic_settings, measured at +31 modules on the entry point (N=10), so the slack is held below that signal -- slightly over half of it, not under -- while still absorbing the submodule shuffle of a routine dependency upgrade."
       },
       "resident_memory_mib": {
-        "observed_max": 65.78,
-        "observed_min": 65.48,
-        "observed_median": 65.65,
+        "observed_max": 65.8,
+        "observed_min": 65.39,
+        "observed_median": 65.63,
         "runs": 10,
         "budget": 70.0,
-        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.worker.translation, vspeech.worker.translation_gcp. N=10 consecutive runs: min 65.48, median 65.65, max 65.78 MiB -- spread 0.29 MiB (0.4% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.22 MiB of headroom, about 14x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
+        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.worker.translation, vspeech.worker.translation_gcp. N=10 consecutive runs: min 65.39, median 65.63, max 65.80 MiB -- spread 0.41 MiB (0.6% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.20 MiB of headroom, about 10x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
       },
       "top_level_modules": [
         "81d243bd2c585b0f4821__mypyc",
@@ -1599,22 +1599,27 @@
     "translation_plamo": {
       "imports": [
         "vspeech.worker.translation",
-        "vspeech.worker.translation_plamo"
+        "vspeech.worker.translation_plamo",
+        "httpcore",
+        "anyio._backends._asyncio",
+        "certifi",
+        "importlib.resources._adapters",
+        "importlib.readers"
       ],
       "module_count": {
-        "observed_max": 401,
-        "observed_min": 401,
+        "observed_max": 479,
+        "observed_min": 479,
         "runs": 10,
-        "budget": 417,
-        "basis": "len(sys.modules) after importing vspeech.worker.translation, vspeech.worker.translation_plamo. N=10 consecutive runs: min 401, max 401 (spread 0). Budget = max + 16. ADR-0085 requires this indicator to catch pydantic_settings, measured at +31 modules on the entry point (N=10), so the slack is held below that signal -- slightly over half of it, not under -- while still absorbing the submodule shuffle of a routine dependency upgrade."
+        "budget": 495,
+        "basis": "len(sys.modules) after importing vspeech.worker.translation, vspeech.worker.translation_plamo, httpcore, anyio._backends._asyncio, certifi, importlib.resources._adapters, importlib.readers. N=10 consecutive runs: min 479, max 479 (spread 0). Budget = max + 16. ADR-0085 requires this indicator to catch pydantic_settings, measured at +31 modules on the entry point (N=10), so the slack is held below that signal -- slightly over half of it, not under -- while still absorbing the submodule shuffle of a routine dependency upgrade."
       },
       "resident_memory_mib": {
-        "observed_max": 46.11,
-        "observed_min": 45.69,
-        "observed_median": 45.91,
+        "observed_max": 49.5,
+        "observed_min": 49.32,
+        "observed_median": 49.46,
         "runs": 10,
-        "budget": 51.0,
-        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.worker.translation, vspeech.worker.translation_plamo. N=10 consecutive runs: min 45.69, median 45.91, max 46.11 MiB -- spread 0.43 MiB (0.9% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.89 MiB of headroom, about 11x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
+        "budget": 54.0,
+        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.worker.translation, vspeech.worker.translation_plamo, httpcore, anyio._backends._asyncio, certifi, importlib.resources._adapters, importlib.readers. N=10 consecutive runs: min 49.32, median 49.46, max 49.50 MiB -- spread 0.19 MiB (0.4% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.50 MiB of headroom, about 24x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
       },
       "top_level_modules": [
         "__future__",
@@ -1651,6 +1656,7 @@
         "_overlapped",
         "_pickle",
         "_py_warnings",
+        "_queue",
         "_random",
         "_signal",
         "_sitebuiltins",
@@ -1675,6 +1681,8 @@
         "abc",
         "annotated_types",
         "annotationlib",
+        "anyio",
+        "array",
         "ast",
         "asyncio",
         "atexit",
@@ -1684,6 +1692,7 @@
         "builtins",
         "bz2",
         "calendar",
+        "certifi",
         "click",
         "codecs",
         "codeop",
@@ -1712,9 +1721,11 @@
         "gettext",
         "glob",
         "google",
+        "h11",
         "hashlib",
         "heapq",
         "http",
+        "httpcore",
         "httpx",
         "idna",
         "importlib",
@@ -1744,6 +1755,7 @@
         "pydantic",
         "pydantic_core",
         "pygments",
+        "queue",
         "quopri",
         "random",
         "re",
@@ -1803,12 +1815,12 @@
         "basis": "len(sys.modules) after importing vspeech.stream_vc.subsystem, vspeech.stream_vc.capture, vspeech.stream_vc.runner, vspeech.stream_vc.transport, vspeech.lib.stream_vc. N=10 consecutive runs: min 427, max 427 (spread 0). Budget = max + 16. ADR-0085 requires this indicator to catch pydantic_settings, measured at +31 modules on the entry point (N=10), so the slack is held below that signal -- slightly over half of it, not under -- while still absorbing the submodule shuffle of a routine dependency upgrade."
       },
       "resident_memory_mib": {
-        "observed_max": 57.54,
-        "observed_min": 57.07,
-        "observed_median": 57.36,
+        "observed_max": 57.48,
+        "observed_min": 57.25,
+        "observed_median": 57.39,
         "runs": 10,
         "budget": 62.0,
-        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.stream_vc.subsystem, vspeech.stream_vc.capture, vspeech.stream_vc.runner, vspeech.stream_vc.transport, vspeech.lib.stream_vc. N=10 consecutive runs: min 57.07, median 57.36, max 57.54 MiB -- spread 0.46 MiB (0.8% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.46 MiB of headroom, about 10x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
+        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.stream_vc.subsystem, vspeech.stream_vc.capture, vspeech.stream_vc.runner, vspeech.stream_vc.transport, vspeech.lib.stream_vc. N=10 consecutive runs: min 57.25, median 57.39, max 57.48 MiB -- spread 0.23 MiB (0.4% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.52 MiB of headroom, about 19x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
       },
       "top_level_modules": [
         "__future__",
@@ -1988,12 +2000,12 @@
         "basis": "len(sys.modules) after importing vspeech.stream_vc.consumer, vspeech.stream_vc.udp, vspeech.stream_vc.jitter, vspeech.stream_vc.wire. N=10 consecutive runs: min 386, max 386 (spread 0). Budget = max + 16. ADR-0085 requires this indicator to catch pydantic_settings, measured at +31 modules on the entry point (N=10), so the slack is held below that signal -- slightly over half of it, not under -- while still absorbing the submodule shuffle of a routine dependency upgrade."
       },
       "resident_memory_mib": {
-        "observed_max": 54.97,
-        "observed_min": 54.51,
-        "observed_median": 54.81,
+        "observed_max": 55.11,
+        "observed_min": 54.57,
+        "observed_median": 54.84,
         "runs": 10,
-        "budget": 59.0,
-        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.stream_vc.consumer, vspeech.stream_vc.udp, vspeech.stream_vc.jitter, vspeech.stream_vc.wire. N=10 consecutive runs: min 54.51, median 54.81, max 54.97 MiB -- spread 0.46 MiB (0.8% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.03 MiB of headroom, about 9x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
+        "budget": 60.0,
+        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.stream_vc.consumer, vspeech.stream_vc.udp, vspeech.stream_vc.jitter, vspeech.stream_vc.wire. N=10 consecutive runs: min 54.57, median 54.84, max 55.11 MiB -- spread 0.55 MiB (1.0% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.89 MiB of headroom, about 9x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
       },
       "top_level_modules": [
         "__future__",
@@ -2168,12 +2180,12 @@
         "basis": "len(sys.modules) after importing vspeech.lib.cuda_driver, vspeech.lib.cuda_util, vspeech.lib.onnx_session. N=10 consecutive runs: min 376, max 376 (spread 0). Budget = max + 16. ADR-0085 requires this indicator to catch pydantic_settings, measured at +31 modules on the entry point (N=10), so the slack is held below that signal -- slightly over half of it, not under -- while still absorbing the submodule shuffle of a routine dependency upgrade."
       },
       "resident_memory_mib": {
-        "observed_max": 69.26,
-        "observed_min": 67.47,
-        "observed_median": 68.33,
+        "observed_max": 68.93,
+        "observed_min": 67.43,
+        "observed_median": 68.49,
         "runs": 10,
-        "budget": 74.0,
-        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.lib.cuda_driver, vspeech.lib.cuda_util, vspeech.lib.onnx_session. N=10 consecutive runs: min 67.47, median 68.33, max 69.26 MiB -- spread 1.79 MiB (2.6% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.74 MiB of headroom, about 3x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
+        "budget": 73.0,
+        "basis": "Working set (GetProcessMemoryInfo) of the child itself after importing vspeech.lib.cuda_driver, vspeech.lib.cuda_util, vspeech.lib.onnx_session. N=10 consecutive runs: min 67.43, median 68.49, max 68.93 MiB -- spread 1.51 MiB (2.2% of the median). Budget = max + 4.0 MiB headroom rounded up, i.e. 4.07 MiB of headroom, about 3x the observed spread, so it does not flap. What this indicator deliberately does not catch is pydantic_settings' ~1.5 MiB of cost unique to the entry point (N=10; ADR-0085) -- the module indicators cover that, which is why there are two."
       },
       "top_level_modules": [
         "__future__",
