@@ -118,25 +118,28 @@ translated_source = "vspeech-translated"
 [translation]
 enable = true
 worker_type = "GCP"
-source_language_code = "ja"
-target_language_code = "en"
 
 # worker_type = "PLAMO" のときだけ使う。
 # PLaMo 3 Translate (Preferred Networks の翻訳専用 LLM) は vspeech の中では動かない。
 # 利用者が llama.cpp の llama-server を別に起動し、翻訳ワーカーが HTTP で訳を頼む
-# (ADR-0096〜0098)。起動時に GET {base_url}/health で生存確認し、試し訳を 1 回行う。
+# (ADR-0096〜0098)。サーバーは先に起動しておくこと。
+# 設定の形 (URL とモデル名の空チェック) は起動前の検査で見るが、ネットワークには触れない。
+# サーバーの生存確認 (GET {base_url}/health) と試し訳 1 回は翻訳ワーカーの起動時に行い、
+# 失敗するとサーバーの URL を示すメッセージでパイプラインの起動が止まる。
 #
 # 動作確認した llama.cpp: b13024
-#   https://github.com/ggml-org/llama.cpp/releases (Windows 版。Vulkan / CUDA どちらも可。
-#   CUDA 版は対応する cudart-llama-bin-win-cuda-*.zip を同じ場所に展開する)
+#   https://github.com/ggml-org/llama.cpp/releases (Windows 版は Vulkan 版と CUDA 版が
+#   公開されている。実際に試したのは b13024 の Vulkan 版。CUDA 版は対応する
+#   cudart-llama-bin-win-cuda-*.zip を同じ場所に展開する)
 # モデル (Preferred Networks 公式 GGUF, Hugging Face):
 #   pfnet/plamo-3-translate-2b-GGUF  plamo-3-translate-2b-Q4_K_M.gguf (1.81 GB)
 #   pfnet/plamo-3-translate-8b-GGUF  plamo-3-translate-8b-Q4_K_M.gguf (5.28 GB)
 #   0.8B / 2B / 8B / 31B があり API は共通。サイズの切り替えはサーバー側のモデルファイル
 #   を替えるだけでよい。
 #
-# サーバーの起動例 (モデルカードの例は -c 16384。字幕 1 文なら 4096 で足り VRAM も減る):
-#   llama-server -m plamo-3-translate-2b-Q4_K_M.gguf -c 4096 --port 8000 #       --alias plamo-3-translate --jinja --no-prefill-assistant
+# サーバーの起動例 (モデルカードの例は -c 16384。字幕 1 文なら 4096 で足り VRAM も減る)。
+# 1 行のまま貼り付けること:
+#   llama-server -m plamo-3-translate-2b-Q4_K_M.gguf -c 4096 --port 8000 --alias plamo-3-translate --jinja --no-prefill-assistant
 #   - --alias は下の model と一致させる。
 #   - 翻訳ワーカーが別マシンのときだけ --host 0.0.0.0 を足す。サーバーの API は認証が
 #     無いので、LAN に公開することになる。
@@ -144,7 +147,7 @@ target_language_code = "en"
 #     で渡しており、Ollama と LM Studio はこれを転送しないため使えない。
 #
 # 言語コードは経路の t= / s= の値がそのまま渡る (変換しない)。PLaMo のコードを書くこと
-# (ja, en, ru, ko, zh-hans, zh-hant など 53 言語。一覧はモデルカード)。Google で通った
+# (ja, en, ru, ko, zh-hans, zh-hant など。モデルカードによれば 53 言語で、一覧もそちら)。Google で通った
 # コードと違う場合がある (中国語が既知の例)。
 #
 # ライセンス: PLaMo Community License。個人・非商用は登録なしで使えるとモデルカードに
@@ -160,7 +163,8 @@ model = "plamo-3-translate"
 # form = "polite"
 # 1 リクエストの待ち時間 (秒)。
 request_timeout = 10.0
-# 失敗時の再試行の最大回数と間隔 (秒)。
+# 再試行の最大回数と間隔 (秒)。タイムアウト・接続エラー・HTTP 5xx だけを再試行する。
+# HTTP 4xx は再試行しない。再試行が尽きたら、その発話の訳だけを捨てて次の発話へ進む。
 max_retry_count = 2
 retry_delay_sec = 0.5
 # 訳文の最大トークン数。
