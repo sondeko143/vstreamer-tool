@@ -103,6 +103,16 @@ class SubtitleWorkerType(Enum):
     OBS = "OBS"
 
 
+class TranslationWorkerType(Enum):
+    GCP = "GCP"
+    PLAMO = "PLAMO"
+
+
+class PlamoForm(Enum):
+    PLAIN = "plain"
+    POLITE = "polite"
+
+
 class VR2Param(BaseModel):
     volume: float = 1.0
     speed: float = 1.0
@@ -279,6 +289,10 @@ class SubtitleConfig(BaseModel):
 
 class TranslationConfig(BaseModel):
     enable: bool = False
+    worker_type: TranslationWorkerType = Field(
+        default=TranslationWorkerType.GCP,
+        description="翻訳バックエンド (GCP / PLAMO)",
+    )
     sec_await_next_text: int = 5
     max_sec_await_total: int = 10
     max_n_chunk_await_total: int = 10
@@ -319,6 +333,27 @@ class AmiConfig(BaseModel):
     @field_serializer("appkey", when_used="json")
     def serialize_appkey(self, v: SecretStr) -> str:
         return v.get_secret_value()
+
+
+class PlamoConfig(BaseModel):
+    base_url: str = Field(
+        default="http://127.0.0.1:8000",
+        description="llama-server のベース URL",
+    )
+    model: str = Field(
+        default="plamo-3-translate",
+        description="リクエストに載せるモデル名",
+    )
+    form: PlamoForm | None = Field(
+        default=None,
+        description="訳文の文体 (plain / polite)。未指定ならモデル任せ",
+    )
+    request_timeout: float = Field(
+        default=10.0, gt=0, description="1 リクエストの待ち時間 (秒)"
+    )
+    max_retry_count: int = Field(default=2, ge=0, description="再試行の最大回数")
+    retry_delay_sec: float = Field(default=0.5, ge=0, description="再試行の間隔 (秒)")
+    max_tokens: int = Field(default=512, gt=0, description="訳文の最大トークン数")
 
 
 type ServiceAccountInfo = dict[str, SecretStr]
@@ -737,6 +772,7 @@ class Config(BaseModel):
     vc: VcConfig = Field(default_factory=VcConfig)
     ami: AmiConfig = Field(default_factory=AmiConfig)
     gcp: GcpConfig = Field(default_factory=GcpConfig)
+    plamo: PlamoConfig = Field(default_factory=PlamoConfig)
     vr2: Vr2Config = Field(default_factory=Vr2Config)
     whisper: WhisperConfig = Field(default_factory=WhisperConfig)
     voicevox: VoicevoxConfig = Field(default_factory=VoicevoxConfig)
