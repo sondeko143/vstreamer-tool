@@ -1,6 +1,6 @@
 # 0096. ローカル LLM 翻訳の推論は、別プロセスの llama-server に HTTP で任せる
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-06
 - 効力: 既定
 - Related: [spec](../superpowers/specs/2026-12-06-translation-plamo-local-llm-design.md), [0043](0043-obs-websocket-client-in-house.md), [0078](0078-torch-free-device-resolution.md), [0085](0085-gate-runtime-weight-on-outcome.md), [0087](0087-weight-guarded-by-measurement-not-named-bans.md), [0097](0097-translation-backend-dedicated-to-plamo-contract.md)

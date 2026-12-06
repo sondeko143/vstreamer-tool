@@ -112,6 +112,6 @@
 | [0093](0093-envelope-reference-follows-speech-only.md) | 入力エンベロープの参照レベルを「VAD が開けたブロックだけ」で更新し、既定時定数を 1000ms にする | Accepted | 2026-08-29 |
 | [0094](0094-reopen-udp-send-socket-on-persistent-errors.md) | ストリーミング VC の UDP 送信ソケットは、送信エラーが続いたら作り直す | Accepted | 2026-09-24 |
 | [0095](0095-stream-vc-output-leveler-gated-by-vad.md) | ストリーミング VC の出力に、VAD ゲート連動の出力レベラを入れる | Accepted | 2026-10-13 |
-| [0096](0096-local-llm-translation-via-external-server.md) | ローカル LLM 翻訳の推論は、別プロセスの llama-server に HTTP で任せる | Proposed | 2026-12-06 |
-| [0097](0097-translation-backend-dedicated-to-plamo-contract.md) | ローカル LLM 翻訳のバックエンドは汎用にせず、PLaMo 3 Translate の契約に専用化する | Proposed | 2026-12-06 |
-| [0098](0098-translation-backends-split-by-worker-type.md) | 翻訳のバックエンドを `worker_type` で分け、選ばれなかった側のクライアントを import しない | Proposed | 2026-12-06 |
+| [0096](0096-local-llm-translation-via-external-server.md) | ローカル LLM 翻訳の推論は、別プロセスの llama-server に HTTP で任せる | Accepted | 2026-12-06 |
+| [0097](0097-translation-backend-dedicated-to-plamo-contract.md) | ローカル LLM 翻訳のバックエンドは汎用にせず、PLaMo 3 Translate の契約に専用化する | Accepted | 2026-12-06 |
+| [0098](0098-translation-backends-split-by-worker-type.md) | 翻訳のバックエンドを `worker_type` で分け、選ばれなかった側のクライアントを import しない | Accepted | 2026-12-06 |

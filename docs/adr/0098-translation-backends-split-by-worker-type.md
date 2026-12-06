@@ -1,6 +1,6 @@
 # 0098. 翻訳のバックエンドを `worker_type` で分け、選ばれなかった側のクライアントを import しない
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-06
 - 効力: 既定
 - Related: [spec](../superpowers/specs/2026-12-06-translation-plamo-local-llm-design.md), [0040](0040-subtitle-obs-backend-via-worker-type.md), [0085](0085-gate-runtime-weight-on-outcome.md), [0087](0087-weight-guarded-by-measurement-not-named-bans.md), [0096](0096-local-llm-translation-via-external-server.md)

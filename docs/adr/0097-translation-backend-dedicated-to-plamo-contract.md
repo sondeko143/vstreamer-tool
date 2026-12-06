@@ -1,6 +1,6 @@
 # 0097. ローカル LLM 翻訳のバックエンドは汎用にせず、PLaMo 3 Translate の契約に専用化する
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-06
 - 効力: 既定
 - Related: [spec](../superpowers/specs/2026-12-06-translation-plamo-local-llm-design.md), [0096](0096-local-llm-translation-via-external-server.md)
