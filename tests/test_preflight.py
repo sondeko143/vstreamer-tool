@@ -467,6 +467,58 @@ def test_translation_missing_gcp_key_is_reported():
     assert any(p.worker == "translation" for p in ei.value.problems)
 
 
+def _plamo_config(**plamo) -> Config:
+    from vspeech.config import PlamoConfig
+    from vspeech.config import TranslationConfig
+    from vspeech.config import TranslationWorkerType
+
+    return Config(
+        translation=TranslationConfig(
+            enable=True, worker_type=TranslationWorkerType.PLAMO
+        ),
+        gcp=GcpConfig(service_account_file_path=Path("/no/such/key.json")),
+        plamo=PlamoConfig(**plamo),
+    )
+
+
+def test_plamo_translation_ignores_missing_gcp_credentials():
+    assert collect_problems(_plamo_config()) == []
+
+
+def test_gcp_translation_still_checks_credentials_when_plamo_is_configured():
+    from vspeech.config import TranslationConfig
+
+    cfg = _plamo_config()
+    cfg.translation = TranslationConfig(enable=True)  # worker_type defaults to GCP
+    assert [p.worker for p in collect_problems(cfg)] == ["translation"]
+
+
+@pytest.mark.parametrize("base_url", ["", "127.0.0.1:8000", "ftp://host", "localhost"])
+def test_plamo_bad_base_url_is_reported_on_its_field(base_url):
+    problems = collect_problems(_plamo_config(base_url=base_url))
+    assert [(p.worker, p.field) for p in problems] == [
+        ("translation", "plamo.base_url")
+    ]
+
+
+@pytest.mark.parametrize(
+    "base_url", ["http://127.0.0.1:8000", "https://translate.example"]
+)
+def test_plamo_http_and_https_base_urls_pass(base_url):
+    assert collect_problems(_plamo_config(base_url=base_url)) == []
+
+
+def test_plamo_empty_model_is_reported_on_its_field():
+    problems = collect_problems(_plamo_config(model=""))
+    assert [(p.worker, p.field) for p in problems] == [("translation", "plamo.model")]
+
+
+def test_disabled_translation_ignores_plamo_settings():
+    cfg = _plamo_config(base_url="", model="")
+    cfg.translation.enable = False
+    assert collect_problems(cfg) == []
+
+
 def test_voicevox_missing_dirs_reported():
     from vspeech.config import TtsConfig
     from vspeech.config import TtsWorkerType

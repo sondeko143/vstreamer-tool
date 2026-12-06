@@ -14,6 +14,7 @@ from vspeech.config import Config
 from vspeech.config import TranslationConfig
 from vspeech.config import TranslationWorkerType
 from vspeech.exceptions import WorkerShutdown
+from vspeech.lib.command import process_command
 from vspeech.shared_context import EventAddress
 from vspeech.shared_context import EventType
 from vspeech.shared_context import Params
@@ -162,3 +163,33 @@ async def test_reload_closes_the_backend_generator_deterministically(monkeypatch
                     await sleep(0.01)
             assert closed == [True]
             task.cancel()
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "value"),
+    [("plamo", "model", "other-model"), ("gcp", "max_retry_count", 99)],
+)
+async def test_reload_of_a_backend_section_flags_the_translation_worker(
+    tmp_path, section, field, value
+):
+    context = SharedContext(config=Config())
+    new_config = Config()
+    setattr(getattr(new_config, section), field, value)
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(new_config.export_to_toml(), encoding="utf-8")
+    request = WorkerInput.model_construct(
+        input_id=uuid4(),
+        current_event=EventAddress(EventType.reload),
+        following_events=[],
+        text="",
+        file_path=str(config_file),
+        trace_id="",
+    )
+    async with TaskGroup() as tg:
+        # Cancelled before it first runs, so no backend is opened; only the
+        # registration (`configs_depends_on`) is under test.
+        task = create_translation_task(tg, context)
+        task.cancel()
+        worker = context.workers["translation"]
+        process_command(context, request)
+        assert worker.need_reload is True

@@ -167,7 +167,8 @@ def create_translation_task(
     context: SharedContext,
 ):
     worker = context.add_worker(
-        event=EventType.translation, configs_depends_on=["translation", "gcp"]
+        event=EventType.translation,
+        configs_depends_on=["translation", "gcp", "plamo"],
     )
     task = tg.create_task(
         translation_worker(

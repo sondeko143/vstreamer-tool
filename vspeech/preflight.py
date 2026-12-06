@@ -30,6 +30,7 @@ from vspeech.config import StreamVcConfig
 from vspeech.config import SubtitleWorkerType
 from vspeech.config import TranscriptionConfig
 from vspeech.config import TranscriptionWorkerType
+from vspeech.config import TranslationWorkerType
 from vspeech.config import TtsWorkerType
 from vspeech.config import VcConfig
 from vspeech.exceptions import ConfigError
@@ -332,7 +333,27 @@ def _check_playback(config: Config) -> list[ConfigProblem]:
 def _check_translation(config: Config) -> list[ConfigProblem]:
     if not config.translation.enable:
         return []
-    return _check_gcp_credentials(config.gcp, "translation")
+    w = "translation"
+    if config.translation.worker_type == TranslationWorkerType.PLAMO:
+        # Config shape only; whether the server is alive is checked at worker startup
+        # (preflight never touches the network).
+        problems: list[ConfigProblem] = []
+        plamo = config.plamo
+        if not plamo.base_url.startswith(("http://", "https://")):
+            problems.append(
+                ConfigProblem(
+                    w,
+                    f"plamo.base_url '{plamo.base_url}' は http:// または https:// "
+                    "で始まる URL である必要があります",
+                    field="plamo.base_url",
+                )
+            )
+        if not plamo.model:
+            problems.append(
+                ConfigProblem(w, "plamo.model が空です", field="plamo.model")
+            )
+        return problems
+    return _check_gcp_credentials(config.gcp, w)
 
 
 def _check_tts(config: Config) -> list[ConfigProblem]:
