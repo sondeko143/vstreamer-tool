@@ -11,7 +11,9 @@ AmiVoice Cloud Platform API, VOICEROID2, Google translation API v3 などと連�
 3. 音声合成
     - VOICEROID2
     - [VOICEVOX](https://github.com/VOICEVOX/voicevox_core)
-4. 翻訳 (Google translation API v3)
+4. 翻訳
+    - Google translation API v3
+    - [PLaMo 3 Translate](https://plamo.preferredai.jp/) (ローカル LLM。別に起動した llama.cpp の `llama-server` に頼む。設定は `config.toml.example` の `[plamo]`)
 5. 字幕
 6. ボイスチェンジャー
     - RVC モデル
