@@ -1,5 +1,8 @@
 import json
 import logging
+from asyncio import TaskGroup
+from asyncio import timeout
+from functools import partial
 from uuid import uuid4
 
 import httpx
@@ -7,13 +10,17 @@ import pytest
 
 from vspeech.config import Config
 from vspeech.config import PlamoForm
+from vspeech.config import TranslationWorkerType
+from vspeech.exceptions import WorkerShutdown
 from vspeech.exceptions import WorkerStartupError
 from vspeech.shared_context import EventAddress
 from vspeech.shared_context import EventType
 from vspeech.shared_context import Params
 from vspeech.shared_context import SharedContext
 from vspeech.shared_context import WorkerInput
+from vspeech.worker import translation_plamo
 from vspeech.worker.translation import TranslationBlock
+from vspeech.worker.translation import create_translation_task
 from vspeech.worker.translation_plamo import open_plamo_backend
 
 
@@ -165,8 +172,6 @@ async def test_startup_fails_with_base_url_when_health_fails():
 
 
 async def test_startup_fails_when_server_is_unreachable():
-    server = FakeServer(health=200)
-
     def refuse(request):
         raise httpx.ConnectError("refused")
 
@@ -174,7 +179,28 @@ async def test_startup_fails_when_server_is_unreachable():
     with pytest.raises(WorkerStartupError, match="translate.example:9000"):
         async with open_plamo_backend(context, transport=httpx.MockTransport(refuse)):
             pytest.fail("must not start")
-    assert server.requests == []
+
+
+@pytest.mark.parametrize(
+    "warmup_response",
+    [
+        httpx.Response(200, content=b"<html>not json</html>"),
+        httpx.Response(200, json={"no": "choices"}),
+        httpx.Response(200, json={"choices": []}),
+        httpx.Response(200, json={"choices": [{"message": {}}]}),
+    ],
+    ids=["non-json", "no-choices", "empty-choices", "no-content"],
+)
+async def test_malformed_warmup_reply_fails_startup_with_base_url(warmup_response):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        return warmup_response
+
+    context = _context(base_url="http://translate.example:9000")
+    with pytest.raises(WorkerStartupError, match="translate.example:9000"):
+        async with open_plamo_backend(context, transport=httpx.MockTransport(handler)):
+            pytest.fail("must not start")
 
 
 async def test_startup_sends_one_warmup_translation():
@@ -214,6 +240,54 @@ async def test_retries_exhausted_drops_the_utterance_and_continues(caplog):
     assert [(b.text, t) for b, t in out] == [("b", "Next")]
     assert len(server.chats) == 5  # warmup + (1 + 2 retries) + next
     assert any(r.levelno >= logging.ERROR and r.exc_info for r in caplog.records)
+
+
+async def test_non_string_content_drops_only_that_utterance(caplog):
+    # A list of content parts is not a translation; it must not kill the worker.
+    class Server(FakeServer):
+        def __call__(self, request):
+            if request.url.path == "/health" or len(self.chats) == 0:
+                return super().__call__(request)
+            self.requests.append(request)
+            if len(self.chats) == 2:
+                content = [{"type": "text", "text": "Hello"}]
+            else:
+                content = "Next"
+            return httpx.Response(
+                200, json={"choices": [{"message": {"content": content}}]}
+            )
+
+    server = Server(replies=["warm"])
+    with caplog.at_level(logging.INFO):
+        out = await _translate(server, [_block("a"), _block("b")])
+    assert [(b.text, t) for b, t in out] == [("b", "Next")]
+    assert any(r.levelno >= logging.ERROR for r in caplog.records)
+
+
+async def test_dispatcher_keeps_the_followings_of_the_input(monkeypatch):
+    server = FakeServer(replies=["Hello"])
+    # The dispatcher calls the backend as `backend(context)`; inject the mock transport.
+    monkeypatch.setattr(
+        translation_plamo,
+        "open_plamo_backend",
+        partial(open_plamo_backend, transport=httpx.MockTransport(server)),
+    )
+    context = _context()
+    context.config.translation.worker_type = TranslationWorkerType.PLAMO
+    context.config.translation.sec_await_next_text = 1
+    context.running.set()
+    request = _block().original
+    following = [[EventAddress(EventType.subtitle), EventAddress(EventType.tts)]]
+    request.following_events = following
+    with pytest.RaisesGroup(WorkerShutdown):
+        async with TaskGroup() as tg:
+            task = create_translation_task(tg, context)
+            context.workers["translation"].in_queue.put_nowait(request)
+            async with timeout(10):
+                out = await context.sender_queue.get()
+            task.cancel()
+    assert out.text == "Hello"
+    assert out.followings == following
 
 
 async def test_http_4xx_is_not_retried_and_next_utterance_continues(caplog):

@@ -73,7 +73,7 @@ async def request_translation(
     config: PlamoConfig,
     payload: dict[str, Any],
 ) -> str:
-    """POST one chat completion and return the raw content.
+    """POST one chat completion and return the raw content ("" when it is null).
 
     Timeouts, connection errors and HTTP 5xx are retried up to `max_retry_count` times;
     HTTP 4xx and everything else raise at once.
@@ -83,7 +83,11 @@ async def request_translation(
         try:
             response = await client.post("/v1/chat/completions", json=payload)
             response.raise_for_status()
-            return response.json()["choices"][0]["message"]["content"]
+            content = response.json()["choices"][0]["message"]["content"]
+            if content is not None and not isinstance(content, str):
+                # e.g. a list of content parts: not a translation we can use
+                raise TypeError(f"content が文字列ではありません: {type(content)!r}")
+            return content or ""
         except (httpx.HTTPStatusError, httpx.TransportError) as e:
             if not _is_transient(e) or config.max_retry_count <= num_retries:
                 raise
@@ -125,9 +129,16 @@ async def open_plamo_backend(
                     config,
                     build_payload(config, WARMUP_TEXT, "ja", "en"),
                 )
-            except httpx.HTTPError as e:
+            except (
+                httpx.HTTPError,
+                KeyError,
+                IndexError,
+                TypeError,
+                ValueError,
+            ) as e:
+                # includes a 200 reply that is not a chat completion
                 raise RuntimeError(
-                    f"PLaMo サーバー ({config.base_url}) に接続できません: {e!r}"
+                    f"PLaMo サーバー ({config.base_url}) の起動確認に失敗しました: {e!r}"
                 ) from e
         logger.info("translation worker [plamo] started")
 
@@ -150,7 +161,7 @@ async def open_plamo_backend(
                 except httpx.HTTPError, KeyError, IndexError, TypeError, ValueError:
                     logger.exception("翻訳に失敗したため、この発話を破棄します")
                     continue
-                translated = clean_translation(content or "")
+                translated = clean_translation(content)
                 if not translated:
                     logger.warning("訳文が空のため破棄します: %s", block.text)
                     continue

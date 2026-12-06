@@ -137,10 +137,10 @@ async def test_google_error_is_logged_and_next_utterance_is_translated(
             worker = context.workers["translation"]
             worker.in_queue.put_nowait(_input("first"))
             async with timeout(10):
-                while client.calls < 1:
+                # The failed batch is over once its error has been logged; only then
+                # does the next utterance arrive.
+                while not any(r.levelno >= logging.ERROR for r in caplog.records):
                     await asyncio.sleep(0.01)
-                # Let the failed batch finish before the next utterance arrives.
-                await asyncio.sleep(1.5)
                 worker.in_queue.put_nowait(_input("second"))
                 out = await context.sender_queue.get()
             assert out.text == "SECOND"
