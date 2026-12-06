@@ -1,8 +1,8 @@
 import subprocess
 import sys
+from asyncio import Event
 from asyncio import Queue
 from asyncio import TaskGroup
-from asyncio import sleep
 from asyncio import timeout
 from contextlib import asynccontextmanager
 from types import ModuleType
@@ -54,7 +54,7 @@ async def test_gather_blocks_merges_same_language_pair_only():
     queue: Queue[WorkerInput] = Queue()
     for text, target in (("a", "en"), ("b", "en"), ("c", "fr")):
         queue.put_nowait(_input(text, target=target))
-    config = TranslationConfig(sec_await_next_text=1)
+    config = TranslationConfig(sec_await_next_text=0)
     blocks = await gather_blocks(config, queue)
     assert [(b.text, b.target_language_code) for b in blocks] == [
         ("ab", "en"),
@@ -92,7 +92,7 @@ async def test_reload_rebuilds_with_new_worker_type(monkeypatch):
     monkeypatch.setitem(sys.modules, "vspeech.worker.translation_plamo", plamo)
 
     context = SharedContext(config=Config())
-    context.config.translation.sec_await_next_text = 1
+    context.config.translation.sec_await_next_text = 0
     context.running.set()
     with pytest.RaisesGroup(WorkerShutdown):
         async with TaskGroup() as tg:
@@ -109,8 +109,8 @@ async def test_reload_rebuilds_with_new_worker_type(monkeypatch):
             worker.in_queue.put_nowait(_input("again"))
             async with timeout(10):
                 out = await context.sender_queue.get()
-            # The reload flag is only honoured after an emitted output, so this one
-            # still comes from the old backend; the next one is built on PLAMO.
+            # The reload flag is checked once per batch, after it, so this batch still
+            # runs on the old backend; the next one is built on PLAMO.
             assert out.text == "AGAIN"
             worker.in_queue.put_nowait(_input("third"))
             async with timeout(10):
@@ -120,16 +120,29 @@ async def test_reload_rebuilds_with_new_worker_type(monkeypatch):
             task.cancel()
 
 
-async def test_reload_closes_the_backend_generator_deterministically(monkeypatch):
+def _install_backends(monkeypatch, gcp_backend, plamo_backend) -> None:
+    gcp = ModuleType("vspeech.worker.translation_gcp")
+    gcp.open_gcp_backend = gcp_backend  # ty: ignore[unresolved-attribute]
+    plamo = ModuleType("vspeech.worker.translation_plamo")
+    plamo.open_plamo_backend = plamo_backend  # ty: ignore[unresolved-attribute]
+    monkeypatch.setitem(sys.modules, "vspeech.worker.translation_gcp", gcp)
+    monkeypatch.setitem(sys.modules, "vspeech.worker.translation_plamo", plamo)
+
+
+async def test_reload_during_a_batch_lets_the_batch_finish(monkeypatch):
+    opened: list[str] = []
     closed: list[bool] = []
     kept = []  # keeps the generator referenced, so only an explicit aclose ends it
 
     @asynccontextmanager
     async def open_fake(context):
+        opened.append("gcp")
+
         async def translate_blocks(blocks):
             try:
                 for block in blocks:
-                    # Flag a reload while the dispatcher is consuming this generator.
+                    # Flag a reload while the dispatcher is consuming this batch.
+                    context.config.translation.worker_type = TranslationWorkerType.PLAMO
                     context.workers["translation"].need_reload = True
                     yield block, block.text
             finally:
@@ -142,26 +155,72 @@ async def test_reload_closes_the_backend_generator_deterministically(monkeypatch
 
         yield wrapper
 
-    gcp = ModuleType("vspeech.worker.translation_gcp")
-    gcp.open_gcp_backend = open_fake  # ty: ignore[unresolved-attribute]
-    monkeypatch.setitem(sys.modules, "vspeech.worker.translation_gcp", gcp)
-
+    _install_backends(monkeypatch, open_fake, _fake_backend("plamo", opened, "!"))
     context = SharedContext(config=Config())
-    context.config.translation.sec_await_next_text = 1
+    context.config.translation.sec_await_next_text = 0
     context.running.set()
     with pytest.RaisesGroup(WorkerShutdown):
         async with TaskGroup() as tg:
             task = create_translation_task(tg, context)
             worker = context.workers["translation"]
-            # Two languages -> two blocks; the reload flag set mid-iteration breaks out
-            # of the generator after the first one.
+            # Two languages -> two blocks of one batch (e.g. two target languages of
+            # one utterance). The reload arriving during the first must not drop the
+            # second.
             worker.in_queue.put_nowait(_input("a", target="en"))
             worker.in_queue.put_nowait(_input("b", target="fr"))
             async with timeout(10):
-                await context.sender_queue.get()
-                while not closed:
-                    await sleep(0.01)
+                first = await context.sender_queue.get()
+                second = await context.sender_queue.get()
+            assert [first.text, second.text] == ["a", "b"]
             assert closed == [True]
+            worker.in_queue.put_nowait(_input("c"))
+            async with timeout(10):
+                out = await context.sender_queue.get()
+            assert out.text == "C!"
+            assert opened == ["gcp", "plamo"]
+            task.cancel()
+
+
+async def test_reload_is_honoured_when_the_backend_yields_nothing(monkeypatch):
+    # e.g. the PLaMo server is down and every request fails: reload (pointing at a
+    # working server) is the remedy, so it must not wait for a successful output.
+    opened: list[str] = []
+    batch_done = Event()
+
+    @asynccontextmanager
+    async def open_dead(context):
+        opened.append("dead")
+
+        async def translate_blocks(blocks):
+            batch_done.set()
+            return
+            yield  # an async generator that yields nothing
+
+        yield translate_blocks
+
+    _install_backends(monkeypatch, open_dead, _fake_backend("plamo", opened, "!"))
+    context = SharedContext(config=Config())
+    context.config.translation.sec_await_next_text = 0
+    context.running.set()
+    with pytest.RaisesGroup(WorkerShutdown):
+        async with TaskGroup() as tg:
+            task = create_translation_task(tg, context)
+            worker = context.workers["translation"]
+            worker.in_queue.put_nowait(_input("lost"))
+            async with timeout(10):
+                await batch_done.wait()
+            batch_done.clear()
+
+            context.config.translation.worker_type = TranslationWorkerType.PLAMO
+            worker.need_reload = True
+            worker.in_queue.put_nowait(_input("also lost"))
+            async with timeout(10):
+                await batch_done.wait()
+            worker.in_queue.put_nowait(_input("third"))
+            async with timeout(5):
+                out = await context.sender_queue.get()
+            assert out.text == "THIRD!"
+            assert opened == ["dead", "plamo"]
             task.cancel()
 
 

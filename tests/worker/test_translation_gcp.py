@@ -128,7 +128,7 @@ async def test_google_error_is_logged_and_next_utterance_is_translated(
     monkeypatch.setattr(translation_gcp, "create_translation_client", lambda c: client)
 
     context = SharedContext(config=Config())
-    context.config.translation.sec_await_next_text = 1
+    context.config.translation.sec_await_next_text = 0
     context.config.gcp.max_retry_count = 0
     context.running.set()
     with caplog.at_level(logging.INFO), pytest.RaisesGroup(WorkerShutdown):

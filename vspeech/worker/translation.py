@@ -143,19 +143,22 @@ async def translation_worker(
             context.reset_need_reload()
             backend = select_backend(context.config.translation.worker_type)
             async with backend(context) as translate_blocks:
-                reload = False
-                while not reload:
+                while True:
                     blocks = await gather_blocks(context.config.translation, in_queue)
-                    # aclosing: breaking out on reload must release the backend's
-                    # generator (e.g. an open HTTP response) now, not at GC time.
+                    # aclosing: if the loop is left by an exception (cancellation
+                    # included), the backend's generator (e.g. an open HTTP response)
+                    # is released now, not at GC time.
                     async with aclosing(translate_blocks(blocks)) as results:
                         async for block, translated in results:
                             worker_output = WorkerOutput.from_input(block.original)
                             worker_output.text = translated
                             out_queue.put_nowait(worker_output)
-                            if context.need_reload:
-                                reload = True
-                                break
+                    # Checked once per batch, whether or not the backend yielded
+                    # anything: a backend whose every request fails (server down) must
+                    # still pick up a reload, since reload is the remedy. The batch in
+                    # flight is finished first, so a reload never drops its later blocks.
+                    if context.need_reload:
+                        break
             if not context.running.is_set():
                 await context.running.wait()
     except CancelledError as e:
