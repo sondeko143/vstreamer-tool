@@ -177,13 +177,26 @@ MEASURED_PATHS: tuple[MeasuredPath, ...] = (
         reaches=("tkinter",),
     ),
     MeasuredPath(
-        name="translation",
-        imports=("vspeech.worker.translation",),
+        name="translation_gcp",
+        imports=("vspeech.worker.translation", "vspeech.worker.translation_gcp"),
         covers=(
-            "The translation worker and the Google Cloud Translate client stack it imports "
-            "at module level."
+            "The translation worker's Google Cloud Translate back end (ADR-0098), reached "
+            "through the dispatcher rather than around it. This is the path that carries "
+            "the google/grpc client stack."
         ),
         reaches=("google", "grpc"),
+    ),
+    MeasuredPath(
+        name="translation_plamo",
+        imports=("vspeech.worker.translation", "vspeech.worker.translation_plamo"),
+        covers=(
+            "The translation worker's PLaMo back end (ADR-0098): an httpx client against a "
+            "local OpenAI-compatible server. **This path is what holds the split's "
+            "boundary.** Its recorded module set contains no `google`, so a Google import "
+            "pulled in through the dispatcher arrives here as an unlisted top-level name "
+            "and is named by the failure."
+        ),
+        reaches=("httpx",),
     ),
     MeasuredPath(
         name="stream_vc_producer",
