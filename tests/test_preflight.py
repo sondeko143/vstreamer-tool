@@ -493,7 +493,19 @@ def test_gcp_translation_still_checks_credentials_when_plamo_is_configured():
     assert [p.worker for p in collect_problems(cfg)] == ["translation"]
 
 
-@pytest.mark.parametrize("base_url", ["", "127.0.0.1:8000", "ftp://host", "localhost"])
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "",
+        "127.0.0.1:8000",
+        "ftp://host",
+        "localhost",
+        "http://",
+        "https://",
+        "http://:8000",
+        "http://127.0.0.1:80a0",
+    ],
+)
 def test_plamo_bad_base_url_is_reported_on_its_field(base_url):
     problems = collect_problems(_plamo_config(base_url=base_url))
     assert [(p.worker, p.field) for p in problems] == [

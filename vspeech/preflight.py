@@ -18,6 +18,7 @@ from json import JSONDecodeError
 from pathlib import Path
 from typing import IO
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 from toml import TomlDecodeError
@@ -330,6 +331,20 @@ def _check_playback(config: Config) -> list[ConfigProblem]:
     )
 
 
+def _is_http_url_with_host(url: str) -> bool:
+    """An http(s) URL with a host and, if given, a numeric port.
+
+    Parsed with the standard library: preflight neither touches the network nor imports
+    the HTTP client.
+    """
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 - raises ValueError on a malformed port
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and bool(parts.hostname)
+
+
 def _check_translation(config: Config) -> list[ConfigProblem]:
     if not config.translation.enable:
         return []
@@ -339,12 +354,12 @@ def _check_translation(config: Config) -> list[ConfigProblem]:
         # (preflight never touches the network).
         problems: list[ConfigProblem] = []
         plamo = config.plamo
-        if not plamo.base_url.startswith(("http://", "https://")):
+        if not _is_http_url_with_host(plamo.base_url):
             problems.append(
                 ConfigProblem(
                     w,
                     f"plamo.base_url '{plamo.base_url}' は http:// または https:// "
-                    "で始まる URL である必要があります",
+                    "で始まり、ホスト名と正しいポート番号を持つ URL である必要があります",
                     field="plamo.base_url",
                 )
             )
