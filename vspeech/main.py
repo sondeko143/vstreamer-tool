@@ -133,8 +133,9 @@ def cmd(config_file: IO[bytes]):
         # handled by except*), must surface as a failure (fail-loud, ADR-0038).
         exit(1)
     except (KeyboardInterrupt, CancelledError) as e:
-        logger.exception(e)
-        logger.debug("catch keyboard interrupt")
+        # A requested stop (Ctrl+C, which is also how a service wrapper stops the
+        # process) is the normal way out, not a failure: no ERROR, no traceback.
+        logger.info("停止要求を受け取りました (%s)。終了します", type(e).__name__)
         loop.stop()
         loop.close()
         exit(0)

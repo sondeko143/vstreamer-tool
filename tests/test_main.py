@@ -52,6 +52,42 @@ def test_cmd_creates_its_own_event_loop_without_a_current_one(tmp_path):
         asyncio.set_event_loop(None)
 
 
+def test_a_requested_stop_is_not_logged_as_an_error(tmp_path):
+    """Ctrl+C is the normal way to stop the pipeline, so it must not look like a failure.
+
+    A service wrapper stops the process with Ctrl+C, which surfaces as
+    `KeyboardInterrupt`. Logging that with `logger.exception` produced an ERROR
+    with an empty message (`str(KeyboardInterrupt())` is "") plus a traceback on
+    every ordinary stop, burying the real errors in the log.
+    """
+
+    async def _interrupted_coro(config):
+        raise KeyboardInterrupt
+
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("", encoding="utf-8")
+
+    asyncio.set_event_loop(None)
+    try:
+        with (
+            patch("vspeech.main.vspeech_coro", _interrupted_coro),
+            patch("vspeech.main.configure_logger"),
+            patch("vspeech.main.telemetry.configure"),
+            patch("vspeech.main.logger") as mock_logger,
+        ):
+            assert cmd.callback is not None
+            with config_file.open("rb") as opened:
+                with pytest.raises(SystemExit) as exc_info:
+                    cmd.callback(config_file=opened)
+    finally:
+        asyncio.set_event_loop(None)
+
+    assert exc_info.value.code == 0
+    mock_logger.exception.assert_not_called()
+    mock_logger.error.assert_not_called()
+    mock_logger.info.assert_called()
+
+
 def test_the_entry_point_requires_a_config_file():
     """`python -m vspeech` with no --config must fail as a usage error (ADR-0066).
 
