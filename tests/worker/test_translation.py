@@ -62,6 +62,38 @@ async def test_gather_blocks_merges_same_language_pair_only():
     ]
 
 
+async def test_gather_blocks_stops_at_the_chunk_cap_alone():
+    queue: Queue[WorkerInput] = Queue()
+    for _ in range(20):
+        queue.put_nowait(_input("x"))
+    config = TranslationConfig(
+        sec_await_next_text=0, max_sec_await_total=3600, max_n_chunk_await_total=2
+    )
+    blocks = await gather_blocks(config, queue)
+    # The first chunk, then the cap (inclusive, so max + 1) of absorbed ones. The time
+    # budget is nowhere near spent: either cap ends the gathering by itself.
+    assert [b.text for b in blocks] == ["x" * 4]
+    assert queue.qsize() == 16
+
+
+async def test_gather_blocks_stops_at_the_time_cap_alone(monkeypatch):
+    # Every wait takes 0.3s on this clock: sub-second waits must still add up.
+    ticks = iter(range(1000))
+    monkeypatch.setattr(
+        "vspeech.worker.translation.monotonic", lambda: next(ticks) * 0.3
+    )
+    queue: Queue[WorkerInput] = Queue()
+    for _ in range(20):
+        queue.put_nowait(_input("x"))
+    config = TranslationConfig(
+        sec_await_next_text=0, max_sec_await_total=1, max_n_chunk_await_total=1000
+    )
+    blocks = await gather_blocks(config, queue)
+    # 0.3 + 0.3 + 0.3 is within the 1s budget, the fourth wait takes it past.
+    assert [b.text for b in blocks] == ["x" * 5]
+    assert queue.qsize() == 15
+
+
 def test_plamo_selection_returns_the_plamo_backend():
     from vspeech.worker.translation_plamo import open_plamo_backend
 

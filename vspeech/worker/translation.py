@@ -24,7 +24,7 @@ from collections.abc import Sequence
 from contextlib import AbstractAsyncContextManager
 from contextlib import aclosing
 from dataclasses import dataclass
-from time import time_ns
+from time import monotonic
 
 from vspeech.config import TranslationConfig
 from vspeech.config import TranslationWorkerType
@@ -81,21 +81,26 @@ cleanup on exit. It reads its own config sections from `context.config`."""
 async def gather_blocks(
     config: TranslationConfig, in_queue: Queue[WorkerInput]
 ) -> list[TranslationBlock]:
-    """Wait for one chunk, then keep absorbing chunks until the await budget runs out
-    or the queue stays quiet for `sec_await_next_text`."""
+    """Wait for one chunk, then keep absorbing chunks until either await budget (total
+    seconds waited, number of chunks absorbed) runs out or the queue stays quiet for
+    `sec_await_next_text`.
+
+    The budgets are checked between chunks, so the time budget can be overshot by up
+    to one `sec_await_next_text`.
+    """
     transcribed = await in_queue.get()
     logger.info("Got a chunk %s.", transcribed.input_id)
     blocks: list[TranslationBlock] = [
         TranslationBlock.from_transcribed_input(transcribed)
     ]
-    total_awaiting_time_sec = 0
+    total_awaiting_time_sec = 0.0
     total_n_chunks = 0
     while (
         total_awaiting_time_sec <= config.max_sec_await_total
-        or total_n_chunks <= config.max_n_chunk_await_total
+        and total_n_chunks <= config.max_n_chunk_await_total
     ):
         try:
-            await_start_time_ns = time_ns()
+            await_start_time = monotonic()
             async with timeout(config.sec_await_next_text):
                 next_transc = await in_queue.get()
                 next_block = TranslationBlock.from_transcribed_input(next_transc)
@@ -105,10 +110,7 @@ async def gather_blocks(
                     previous.text += next_block.text
                 except StopIteration:
                     blocks.append(next_block)
-            awaited_time_ns = time_ns()
-            total_awaiting_time_sec += (
-                awaited_time_ns - await_start_time_ns
-            ) // 1000000000
+            total_awaiting_time_sec += monotonic() - await_start_time
             total_n_chunks += 1
         except TimeoutError:
             logger.info("Timeout awaiting a next translation chunk.")
