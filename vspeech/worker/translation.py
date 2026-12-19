@@ -5,7 +5,8 @@ Three things live here, none of which touches a translation service:
 * `TranslationBlock` / `gather_blocks`: the chunk-aggregation step shared by every
   backend (chunks with the same source/target language are merged into one block).
 * `translation_worker`: the loop that gathers blocks, hands them to the selected
-  backend and forwards the results.
+  backend and forwards the results. A block whose source and target language are the
+  same is forwarded untranslated without reaching the backend (ADR-0099).
 * `create_translation_task`: registers the worker.
 
 A backend is a module that exposes an async context manager (`TranslationBackend`).
@@ -59,6 +60,22 @@ class TranslationBlock:
             self.source_language_code == other.source_language_code
             and self.target_language_code == other.target_language_code
         )
+
+    def is_same_language(self) -> bool:
+        """Whether source and target name the same language tag (ADR-0099).
+
+        Only case and the `_`/`-` separator are ignored: `ja-JP` vs `ja` or `zh-TW` vs
+        `zh-CN` are not treated as equal. An unset source is never equal.
+        """
+        if not self.source_language_code or not self.target_language_code:
+            return False
+        return _normalize_tag(self.source_language_code) == _normalize_tag(
+            self.target_language_code
+        )
+
+
+def _normalize_tag(code: str) -> str:
+    return code.strip().replace("_", "-").casefold()
 
 
 type TranslateBlocks = Callable[
@@ -146,7 +163,25 @@ async def translation_worker(
             backend = select_backend(context.config.translation.worker_type)
             async with backend(context) as translate_blocks:
                 while True:
-                    blocks = await gather_blocks(context.config.translation, in_queue)
+                    gathered = await gather_blocks(context.config.translation, in_queue)
+                    blocks: list[TranslationBlock] = []
+                    for block in gathered:
+                        if not block.is_same_language():
+                            blocks.append(block)
+                            continue
+                        # Same language: nothing to translate, so the original text
+                        # goes on unchanged without touching the backend (ADR-0099).
+                        if not block.text.strip():
+                            logger.debug("原文が空のため翻訳しません")
+                            continue
+                        logger.info(
+                            "翻訳元と翻訳先が同じ (%s) ため、原文をそのまま渡します: %s",
+                            block.target_language_code,
+                            block.text,
+                        )
+                        worker_output = WorkerOutput.from_input(block.original)
+                        worker_output.text = block.text
+                        out_queue.put_nowait(worker_output)
                     # aclosing: if the loop is left by an exception (cancellation
                     # included), the backend's generator (e.g. an open HTTP response)
                     # is released now, not at GC time.

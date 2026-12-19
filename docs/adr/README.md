@@ -115,3 +115,4 @@
 | [0096](0096-local-llm-translation-via-external-server.md) | ローカル LLM 翻訳の推論は、別プロセスの llama-server に HTTP で任せる | Accepted | 2026-12-06 |
 | [0097](0097-translation-backend-dedicated-to-plamo-contract.md) | ローカル LLM 翻訳のバックエンドは汎用にせず、PLaMo 3 Translate の契約に専用化する | Accepted | 2026-12-06 |
 | [0098](0098-translation-backends-split-by-worker-type.md) | 翻訳のバックエンドを `worker_type` で分け、選ばれなかった側のクライアントを import しない | Accepted | 2026-12-06 |
+| [0099](0099-translation-skips-same-language-pair.md) | 翻訳元と翻訳先が同じ言語のブロックは、バックエンドに渡さず原文のまま次へ流す | Accepted | 2026-12-19 |

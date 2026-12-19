@@ -284,3 +284,77 @@ async def test_reload_of_a_backend_section_flags_the_translation_worker(
         worker = context.workers["translation"]
         process_command(context, request)
         assert worker.need_reload is True
+
+
+@pytest.mark.parametrize(
+    ("source", "target"), [("ja", "ja"), ("JA", "ja"), ("zh_TW", "zh-tw")]
+)
+async def test_same_language_block_passes_through_without_the_backend(
+    monkeypatch, source, target
+):
+    seen: list[str] = []
+
+    @asynccontextmanager
+    async def open_recording(context):
+        async def translate_blocks(blocks):
+            for block in blocks:
+                seen.append(block.text)
+                yield block, block.text.upper()
+
+        yield translate_blocks
+
+    _install_backends(monkeypatch, open_recording, open_recording)
+    context = SharedContext(config=Config())
+    context.config.translation.sec_await_next_text = 0
+    context.running.set()
+    with pytest.RaisesGroup(WorkerShutdown):
+        async with TaskGroup() as tg:
+            task = create_translation_task(tg, context)
+            worker = context.workers["translation"]
+            worker.in_queue.put_nowait(_input("same", source=source, target=target))
+            worker.in_queue.put_nowait(_input("other", source="ja", target="en"))
+            async with timeout(10):
+                outs = [await context.sender_queue.get() for _ in range(2)]
+            assert sorted(o.text for o in outs) == ["OTHER", "same"]
+            assert seen == ["other"]
+            task.cancel()
+
+
+@pytest.mark.parametrize(
+    ("source", "target"), [("zh-TW", "zh-CN"), ("ja-JP", "ja"), (None, "ja")]
+)
+async def test_language_pairs_not_known_to_be_equal_go_to_the_backend(
+    monkeypatch, source, target
+):
+    _install_backends(monkeypatch, _fake_backend("gcp", []), _fake_backend("plamo", []))
+    context = SharedContext(config=Config())
+    context.config.translation.sec_await_next_text = 0
+    context.running.set()
+    request = _input("hi", target=target)
+    request.current_event.params.source_language_code = source
+    with pytest.RaisesGroup(WorkerShutdown):
+        async with TaskGroup() as tg:
+            task = create_translation_task(tg, context)
+            context.workers["translation"].in_queue.put_nowait(request)
+            async with timeout(10):
+                out = await context.sender_queue.get()
+            assert out.text == "HI"
+            task.cancel()
+
+
+async def test_blank_same_language_block_is_dropped(monkeypatch):
+    _install_backends(monkeypatch, _fake_backend("gcp", []), _fake_backend("plamo", []))
+    context = SharedContext(config=Config())
+    context.config.translation.sec_await_next_text = 0
+    context.running.set()
+    with pytest.RaisesGroup(WorkerShutdown):
+        async with TaskGroup() as tg:
+            task = create_translation_task(tg, context)
+            worker = context.workers["translation"]
+            worker.in_queue.put_nowait(_input("  ", source="ja", target="ja"))
+            worker.in_queue.put_nowait(_input("next", source="ja", target="en"))
+            async with timeout(10):
+                out = await context.sender_queue.get()
+            assert out.text == "NEXT"
+            assert context.sender_queue.empty()
+            task.cancel()
