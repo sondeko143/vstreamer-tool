@@ -216,7 +216,7 @@ async def test_health_503_past_the_bound_fails_startup_with_base_url(monkeypatch
             pytest.fail("must not start")
     assert server.chats == []
     assert set(delays) == {translation_plamo.HEALTH_POLL_INTERVAL_SEC}
-    assert sum(delays) == translation_plamo.HEALTH_WAIT_SEC
+    assert sum(delays) == translation_plamo.MODEL_LOAD_WAIT_SEC
     assert len(server.requests) == len(delays) + 1
 
 
@@ -266,6 +266,24 @@ async def test_startup_sends_one_warmup_translation():
     async with open_plamo_backend(_context(), transport=httpx.MockTransport(server)):
         pass
     assert [r.url.path for r in server.requests] == ["/health", "/v1/chat/completions"]
+
+
+async def test_only_the_warmup_waits_for_a_router_to_load_the_model():
+    # A llama-server router answers /health with 200 while the model is still loading
+    # and holds the chat request until it is ready.
+    server = FakeServer()
+    await _translate(server, [_block()], _context(request_timeout=3.0))
+    warmup, utterance = [r.extensions["timeout"] for r in server.chats]
+    assert warmup["read"] == translation_plamo.MODEL_LOAD_WAIT_SEC
+    assert warmup["connect"] == 3.0  # an unreachable server still fails fast
+    assert utterance["read"] == 3.0
+
+
+async def test_warmup_timeout_is_never_shorter_than_request_timeout():
+    server = FakeServer()
+    longer = translation_plamo.MODEL_LOAD_WAIT_SEC + 30
+    await _translate(server, [], _context(request_timeout=longer))
+    assert server.chats[0].extensions["timeout"]["read"] == longer
 
 
 async def test_warmup_failure_is_a_startup_failure():

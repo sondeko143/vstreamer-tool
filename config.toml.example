@@ -128,6 +128,9 @@ worker_type = "GCP"
 # 失敗するとサーバーの URL を示すメッセージでパイプラインの起動が止まる。
 # サーバーがモデルを読み込み中 (/health が 503) の間だけは最大 60 秒待つので、
 # llama-server と同時に起動してよい。接続できないなど他の失敗は待たずに止まる。
+# ルーターモード (-m を付けず --models-preset などで起動) の /health はモデルの読み込み中でも
+# 200 を返し、翻訳リクエストの側が読み込み完了まで待たされる。そのため起動時の試し訳だけは
+# request_timeout ではなく 1 回あたり最大 60 秒待つ (再試行は max_retry_count に従う)。
 #
 # 動作確認した llama.cpp: b13024
 #   https://github.com/ggml-org/llama.cpp/releases (Windows 版は Vulkan 版と CUDA 版が
@@ -143,6 +146,9 @@ worker_type = "GCP"
 # 1 行のまま貼り付けること:
 #   llama-server -m plamo-3-translate-2b-Q4_K_M.gguf -c 4096 --port 8000 --alias plamo-3-translate --jinja --no-prefill-assistant
 #   - --alias は下の model と一致させる。
+#   - ルーターモードでは、プリセットのモデル名 (GET {base_url}/models の id) を下の model と
+#     一致させる。モデルの切り替えは model を変えるだけでよい。プリセットには jinja = 1、
+#     prefill-assistant = 0、load-on-startup = true を書いておく。
 #   - 翻訳ワーカーが別マシンのときだけ --host 0.0.0.0 を足す。サーバーの API は認証が
 #     無いので、LAN に公開することになる。
 #   - 対応は llama-server だけ。target_lang / source_lang / form を chat_template_kwargs
@@ -158,7 +164,7 @@ worker_type = "GCP"
 [plamo]
 # llama-server のベース URL。別マシンなら http://<TRANSLATION_HOST>:8000
 base_url = "http://127.0.0.1:8000"
-# リクエストに載せるモデル名。llama-server の --alias と一致させる。
+# リクエストに載せるモデル名。llama-server の --alias (ルーターモードならプリセット名) と一致させる。
 model = "plamo-3-translate"
 # 訳文の文体 "plain" / "polite"。日本語へ訳すときだけ効く。未指定 (コメントのまま) ならモデル任せ。
 # 2B では定型の挨拶などで効かないことがあった。

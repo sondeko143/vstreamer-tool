@@ -32,9 +32,12 @@ WARMUP_TEXT = "こんにちは"
 # llama-server answers /health with 503 while it is still loading the model, which takes
 # seconds for an 8B model, so starting it together with vspeech must not fail on that.
 # Only 503 is waited for (any other failure is immediate); the bound is a poll count, so
-# the wait is about HEALTH_WAIT_SEC on top of the polls' own round trips.
+# the wait is about MODEL_LOAD_WAIT_SEC on top of the polls' own round trips.
 HEALTH_POLL_INTERVAL_SEC = 1.0
-HEALTH_WAIT_SEC = 60.0
+MODEL_LOAD_WAIT_SEC = 60.0
+# In router mode /health is the router's own and is 200 even while the model is loading;
+# the chat request is held until the model is ready instead. So the warmup request gets
+# the same allowance as its read timeout.
 
 # Failures of the server or of the request (HTTP status, transport, decoding): an outage
 # hits every utterance, so these are logged as one line without a traceback.
@@ -85,16 +88,21 @@ async def request_translation(
     client: httpx.AsyncClient,
     config: PlamoConfig,
     payload: dict[str, Any],
+    timeout: httpx.Timeout | None = None,
 ) -> str:
     """POST one chat completion and return the raw content ("" when it is null).
 
     Timeouts, connection errors and HTTP 5xx are retried up to `max_retry_count` times;
-    HTTP 4xx and everything else raise at once.
+    HTTP 4xx and everything else raise at once. `timeout` replaces the client's own.
     """
     num_retries = 0
     while True:
         try:
-            response = await client.post("/v1/chat/completions", json=payload)
+            response = await client.post(
+                "/v1/chat/completions",
+                json=payload,
+                timeout=client.timeout if timeout is None else timeout,
+            )
             response.raise_for_status()
             choice = response.json()["choices"][0]
             content = choice["message"]["content"]
@@ -123,11 +131,11 @@ async def request_translation(
 
 
 async def wait_for_health(client: httpx.AsyncClient) -> None:
-    """GET /health until it is not 503, for at most about HEALTH_WAIT_SEC.
+    """GET /health until it is not 503, for at most about MODEL_LOAD_WAIT_SEC.
 
     Raises `httpx.HTTPStatusError` on any other error status, or on 503 past the bound.
     """
-    max_waits = int(HEALTH_WAIT_SEC / HEALTH_POLL_INTERVAL_SEC)
+    max_waits = int(MODEL_LOAD_WAIT_SEC / HEALTH_POLL_INTERVAL_SEC)
     waits = 0
     while True:
         response = await client.get("/health")
@@ -137,7 +145,7 @@ async def wait_for_health(client: httpx.AsyncClient) -> None:
         if waits == 0:
             logger.info(
                 "PLaMo サーバーがモデルを読み込み中です。最大 %d 秒待ちます",
-                int(HEALTH_WAIT_SEC),
+                int(MODEL_LOAD_WAIT_SEC),
             )
         waits += 1
         await sleep(HEALTH_POLL_INTERVAL_SEC)
@@ -185,6 +193,10 @@ async def open_plamo_backend(
                     client,
                     config,
                     build_payload(config, WARMUP_TEXT, "ja", "en"),
+                    timeout=httpx.Timeout(
+                        config.request_timeout,
+                        read=max(config.request_timeout, MODEL_LOAD_WAIT_SEC),
+                    ),
                 )
             except (*_SERVER_ERRORS, *_REPLY_SHAPE_ERRORS) as e:
                 # includes a 200 reply that is not a chat completion
